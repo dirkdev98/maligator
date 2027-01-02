@@ -405,6 +405,13 @@ MalNativeFunctionObject *mal_native_function_object_new_direct(
     MalNativeFunctionCallback callback, MalNativeDirect direct
 );
 
+/** Allocate a named direct function with a small set of copied internal slots. */
+MalNativeFunctionObject *mal_native_function_object_new_direct_with_slots(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, MalNativeDirect direct,
+    const MalValue *slots, i32 slot_count
+);
+
 /** Allocate a getter with a noncollecting read for admitted receivers. */
 MalNativeFunctionObject *mal_native_function_object_new_getter_leaf(
     MalHeap *heap, MalObject *prototype, MalString *name, MalNativeFunctionCallback callback,

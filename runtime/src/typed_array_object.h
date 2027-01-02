@@ -99,7 +99,7 @@ MalTypedArrayObject *mal_typed_array_object_new(
  * bounds it was built with and needs no extent check. Callers on a per-call path
  * try this inline first; false leaves every other view to the general span.
  */
-static inline bool mal_typed_array_object_fixed_span(
+static inline __attribute__((always_inline)) bool mal_typed_array_object_fixed_span(
     const MalTypedArrayObject *array, MalTypedArraySpan *out) {
     const MalArrayBufferObject *buffer = array->buffer;
     if (buffer == nullptr || buffer->detached || buffer->resizable

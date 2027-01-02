@@ -13,12 +13,11 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-number-access-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-it("checks only out-of-range numeric accesses, for every way of making a Buffer", () => {
+it("uses a rooted numeric Buffer read only when the backing requires it", () => {
 	const fixture = "tests/local/node-buffer-number-access.mjs";
 	const expected = nodeReferenceOutput([fixture]);
 	const [, fast, checked] = expected.match(/^expected fast=(\d+) checked=(\d+)$/m) ?? [];
-	expect(fast).toBeDefined();
-	expect(checked).toBeDefined();
+	const [, rootedReads] = expected.match(/^expected rooted reads=(\d+)$/m) ?? [];
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-buffer-number-access",
@@ -41,7 +40,10 @@ it("checks only out-of-range numeric accesses, for every way of making a Buffer"
 		const observed = run.stderr.match(
 			/\[perf-buffer-number-access-stats\] .*\bfast=(\d+) checked=(\d+)/,
 		);
-		expect(observed, backend).not.toBeNull();
-		expect(observed!.slice(1), backend).toEqual([fast, checked]);
+		expect(observed?.slice(1), backend).toEqual([fast, checked]);
+		const rooted = run.stderr.match(
+			/^\[perf-native-call\] name=readUInt16BE calls=(\d+)$/m,
+		);
+		expect(rooted?.[1], backend).toBe(rootedReads);
 	}
 });

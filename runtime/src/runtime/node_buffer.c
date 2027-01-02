@@ -2065,9 +2065,10 @@ static bool mal_buffer_access_byte_length(MalVm *vm, MalValue value, u32 *out) {
     return false;
 }
 
-static i32 mal_buffer_access_descriptor(MalValue callee) {
-    return mal_value_to_i32(mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 1));
+static inline i32 mal_buffer_access_descriptor(MalValue callee) {
+    const MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
+    assert(function->slot_count == 2);
+    return mal_value_to_i32(function->slots[1]);
 }
 
 static u64 mal_buffer_read_bits(const u8 *at, u32 width, bool little) {
@@ -2147,6 +2148,26 @@ MalValue mal_node_buffer_read_number(
         return result;
     }
     return mal_buffer_read_number_checked(vm, self, args, argc, access);
+}
+
+static MAL_COMPILED_CALL MalValue mal_buffer_direct_read_number(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalValue result;
+    if (count >= 0 || !mal_node_buffer_try_read(receiver, count < ~0 ? first : MAL_VALUE_UNDEFINED,
+            mal_buffer_access_descriptor(callee), &result)) {
+        MAL_NATIVE_DECLINE();
+    }
+    MAL_PERF_COUNT(buffer_number_fast_accesses);
+    return result;
+}
+
+static MAL_COMPILED_CALL MalValue mal_buffer_direct_write_number(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalValue result;
+    if (count > ~1 || !mal_node_buffer_try_write(receiver, first, count < ~1 ? second : MAL_VALUE_UNDEFINED,
+            mal_buffer_access_descriptor(callee), &result)) {
+        MAL_NATIVE_DECLINE();
+    }
+    MAL_PERF_COUNT(buffer_number_fast_accesses);
+    return result;
 }
 
 /* lib/buffer.js checkInt's range phrase; its byteLength is width - 1, so only widths
@@ -2878,19 +2899,30 @@ static void mal_buffer_define_regular_method(
     mal_gc_unroot(&root);
 }
 
-static void mal_buffer_define_slot_method(
+static void mal_buffer_define_slot_method_direct(
     MalVm *vm, MalObject *object, const byte *name, i32 length,
-    MalNativeFunctionCallback callback, MalValue prototype, i32 descriptor
+    MalNativeFunctionCallback callback, MalValue prototype, i32 descriptor, MalNativeDirect direct
 ) {
     MalValue slots[] = {prototype, mal_value_from_i32(descriptor)};
-    MalValue value = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots_arity(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, name), length, callback, slots, countof(slots)));
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalString *function_name = mal_intrinsic_ascii(vm, name);
+    MalNativeFunctionObject *function = direct != nullptr
+        ? mal_native_function_object_new_direct_with_slots(
+            &vm->heap, function_prototype, function_name, length, callback, direct, slots, countof(slots))
+        : mal_native_function_object_new_with_slots_arity(
+            &vm->heap, function_prototype, function_name, length, callback, slots, countof(slots));
+    MalValue value = mal_value_from_native_function_object(function);
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
     mal_intrinsic_define_data(vm, object, name, value, MAL_BUFFER_VISIBLE);
     mal_gc_unroot(&root);
+}
+
+static void mal_buffer_define_slot_method(
+    MalVm *vm, MalObject *object, const byte *name, i32 length,
+    MalNativeFunctionCallback callback, MalValue prototype, i32 descriptor
+) {
+    mal_buffer_define_slot_method_direct(vm, object, name, length, callback, prototype, descriptor, nullptr);
 }
 
 /* Node installs these aliases as the same function objects, not copies. */
@@ -3015,14 +3047,20 @@ void mal_node_buffer_ensure(MalVm *vm) {
         {"IntBE", nullptr, MAL_BUFFER_ACCESS(MAL_BUFFER_NUMBER_INT, 0, false)},
     };
     for (usize i = 0; i < countof(accessors); i++) {
-        bool variable = MAL_BUFFER_ACCESS_WIDTH(accessors[i].access) == 0;
+        i32 access = accessors[i].access;
+        bool variable = MAL_BUFFER_ACCESS_WIDTH(access) == 0;
+        bool fixed_number = !variable && MAL_BUFFER_ACCESS_KIND(access) <= MAL_BUFFER_NUMBER_FLOAT;
         for (usize write = 0; write < 2; write++) {
             char name[32];
             snprintf(name, sizeof name, "%s%s", write ? "write" : "read", accessors[i].name);
-            mal_buffer_define_slot_method(vm, prototype, (const byte *) name,
+            MalNativeDirect direct = nullptr;
+            if (fixed_number) {
+                direct = write ? mal_buffer_direct_write_number : mal_buffer_direct_read_number;
+            }
+            mal_buffer_define_slot_method_direct(vm, prototype, (const byte *) name,
                 (i32) write + (variable ? 2 : 0),
                 write ? mal_node_buffer_write_number : mal_node_buffer_read_number,
-                roots[0], accessors[i].access);
+                roots[0], access, direct);
             if (accessors[i].alias != nullptr) {
                 char alias[32];
                 snprintf(alias, sizeof alias, "%s%s", write ? "write" : "read", accessors[i].alias);

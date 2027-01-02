@@ -109,11 +109,11 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
 
 static inline void mal_native_function_init_slots(
     MalHeap *heap, MalNativeFunctionObject *function, const MalValue *slots,
-    i32 slot_count, u32 inline_slots
+    i32 slot_count, MalValue *inline_storage
 ) {
     if (slot_count <= 0) return;
-    if (inline_slots != 0) {
-        function->slots = function->trailing;
+    if (inline_storage != nullptr) {
+        function->slots = inline_storage;
         function->slots_inline = true;
     } else {
         function->slots = mal_heap_alloc_raw_profiled(
@@ -221,7 +221,8 @@ MalNativeFunctionObject *mal_native_function_object_new_with_slots_arity_keys(
         ? (u32) slot_count : 0;
     MalNativeFunctionObject *function = mal_native_function_alloc(
         heap, prototype, name, length, callback, shape, name == nullptr ? 1 : 2, inline_slots);
-    mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
+    mal_native_function_init_slots(heap, function, slots, slot_count,
+        inline_slots != 0 ? function->trailing : nullptr);
     return function;
 }
 
@@ -238,7 +239,8 @@ MalNativeFunctionObject *mal_native_function_object_new_shaped(
     for (u32 i = metadata_count; i < shape->inline_count; i++) {
         mal_object_field_initialize(&function->object, shape, i, extra_fields[i - metadata_count]);
     }
-    mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
+    mal_native_function_init_slots(heap, function, slots, slot_count,
+        inline_slots != 0 ? function->trailing : nullptr);
     return function;
 }
 
@@ -246,14 +248,26 @@ MalNativeFunctionObject *mal_native_function_object_new_direct(
     MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
     MalNativeFunctionCallback callback, MalNativeDirect direct
 ) {
+    return mal_native_function_object_new_direct_with_slots(
+        heap, prototype, name, length, callback, direct, nullptr, 0);
+}
+
+MalNativeFunctionObject *mal_native_function_object_new_direct_with_slots(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, MalNativeDirect direct,
+    const MalValue *slots, i32 slot_count
+) {
+    assert(slot_count >= 0 && slot_count <= MAL_NATIVE_FUNCTION_INLINE_SLOTS_MAX);
     MalKey length_key;
     MalKey name_key;
     mal_native_function_metadata_keys(heap, true, &length_key, &name_key);
     MalShape *shape = mal_function_object_metadata_shape(heap, length_key, name_key, true);
     static_assert(sizeof direct <= sizeof(MalValue));
-    MalNativeFunctionObject *function =
-        mal_native_function_alloc(heap, prototype, name, length, callback, shape, 2, 1);
+    // Compiled dispatch reads the direct entry at the start of the trailing storage.
+    MalNativeFunctionObject *function = mal_native_function_alloc(
+        heap, prototype, name, length, callback, shape, 2, 1 + (u32) slot_count);
     memcpy(function->trailing, &direct, sizeof direct);
+    mal_native_function_init_slots(heap, function, slots, slot_count, function->trailing + 1);
     function->has_direct = true;
     function->negated_call_entry = mal_shared_call_entries.native_direct;
     return function;
@@ -271,7 +285,7 @@ MalNativeFunctionObject *mal_native_function_object_new_getter_leaf(
     u32 reader_units = (sizeof(read) + sizeof(MalValue) - 1) / sizeof(MalValue);
     MalNativeFunctionObject *function = mal_native_function_alloc(
         heap, prototype, name, 0, callback, shape, name == nullptr ? 1 : 2, (u32) slot_count + reader_units);
-    mal_native_function_init_slots(heap, function, slots, slot_count, (u32) slot_count);
+    mal_native_function_init_slots(heap, function, slots, slot_count, function->trailing);
     memcpy(function->trailing + slot_count, &read, sizeof(read));
     function->has_getter_leaf = true;
     return function;
