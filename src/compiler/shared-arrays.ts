@@ -22,7 +22,7 @@ const POINTER_FREE_BIT =
  */
 export function emitArrayAppend(
 	asm: Machine,
-	{ leavesReads, roles: { CELL, LOADED, RET, ROW, SPARE, TAG } }: SharedCodeTarget,
+	{ leavesReads, roles: { CELL, LOADED, RET, ROW, TAG } }: SharedCodeTarget,
 	{ array, value }: Readonly<Record<"array" | "value", General>>,
 ): void {
 	if (leavesReads === true) return;
@@ -37,16 +37,16 @@ export function emitArrayAppend(
 	asm.load32(ROW, CELL, ARRAY_CAPACITY_OFFSET);
 	asm.branch32("hs", TAG, ROW, miss);
 	asm.branch64Constant("lo", value, Value.heapLow, ROW, asm.near(plain));
-	asm.branchBit(LOADED, POINTER_FREE_BIT, true, miss);
+	asm.and64Constant(LOADED, LOADED, (1n << BigInt(POINTER_FREE_BIT)) - 1n);
 	asm.load8(ROW, CELL, HEAP_MARK_OFFSET);
 	asm.branchTest32(ROW, HEAP_OLD, true, miss);
 	asm.bind(plain);
 	asm.load64(ROW, CELL, ARRAY_ELEMENTS_OFFSET);
 	asm.storeIndexed64(value, ROW, TAG);
-	asm.add32Immediate(SPARE, TAG, 1);
-	// The collector looks at an element once the count has it.
-	asm.store32(SPARE, CELL, ARRAY_DENSE_COUNT_OFFSET);
-	asm.store32(SPARE, CELL, ARRAY_LENGTH_OFFSET);
+	asm.add64Immediate(LOADED, LOADED, 1);
+	// Publish the count with its flags so a collector cannot skip the newly visible reference.
+	asm.store64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+	asm.store32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 	asm.constant64(RET, Value.undefined);
 	asm.returnFromShared();
 	asm.bind(other);
