@@ -122,6 +122,19 @@ check(
 		",a,,".split(",", 5).join("|") === "|a||",
 );
 check(
+	"short Latin-1 splits preserve all separators through the inline string boundary",
+	"é".repeat(16).split("é").length === 17 &&
+		"é"
+			.repeat(16)
+			.split("é", 16)
+			.every((part) => part === "") &&
+		"é".repeat(17).split("é").length === 18,
+);
+check(
+	"an absent wide separator preserves an entire short Latin-1 subject",
+	"café".split("Ω", 1).join("|") === "café",
+);
+check(
 	"multi-unit adjacent and trailing separators are preserved",
 	"a--b----".split("--").join("|") === "a|b||",
 );

@@ -3572,6 +3572,31 @@ static inline MalValue mal_builtin_string_split_flat_piece(
         : mal_string_new_copy(&vm->heap, units, length));
 }
 
+static __attribute__((noinline)) MalValue mal_builtin_string_split_short_latin1(
+    MalVm *vm, MalString *string, const u8 *units, c16 separator, u32 limit
+) {
+    MalStringSegment subject = {.latin1 = true, .length = string->length, .latin1_units = units};
+    MalValue pieces[MAL_STRING_INLINE_LATIN1_CODE_UNITS + 1];
+    u32 count = 0;
+    usize start = 0;
+    // The subject bounds the piece count. Allocation requests a collection without
+    // running one while the native entry gathers the pieces for the result.
+    for (usize end = 0; end < subject.length; end++) {
+        if (units[end] != separator) continue;
+        pieces[count++] = mal_builtin_string_split_flat_piece(
+            vm, string, &subject, start, end - start);
+        if (count == limit) break;
+        start = end + 1;
+    }
+    if (count < limit) {
+        MalValue tail = count == 0 ? mal_value_from_string(string)
+            : mal_builtin_string_split_flat_piece(vm, string, &subject, start, subject.length - start);
+        pieces[count++] = tail;
+    }
+    return mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), pieces, count));
+}
+
 /**
  * Record positions of `unit` from `*cursor` until `room` are found or the segment ends,
  * leaving `*cursor` after the last recorded position or at the end. Fixed-width blocks
@@ -3715,6 +3740,13 @@ static MalValue mal_builtin_string_prototype_split(MalVm *vm, MalValue this_valu
         }
         MalString *subject = mal_value_to_string(this_value);
         MalString *separator = mal_value_to_string(separator_value);
+        if (separator->length == 1 && subject->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+            const u8 *units = mal_string_contiguous_latin1(subject);
+            if (units != nullptr) {
+                return mal_builtin_string_split_short_latin1(
+                    vm, subject, units, mal_string_code_unit_at(separator, 0), limit);
+            }
+        }
         if (mal_string_length(separator) != 0 &&
             mal_string_try_get_segment(subject, 0, mal_string_length(subject), &subject_units) &&
             mal_string_try_get_segment(separator, 0, mal_string_length(separator), &separator_units)) {
