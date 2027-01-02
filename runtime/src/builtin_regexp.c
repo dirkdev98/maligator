@@ -2476,15 +2476,75 @@ static MalValue regexp_canonical_match_global(
     usize stride = 2 * (usize) offsets.groups;
     MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
     u32 n = 0;
-    for (usize at = 0; at < offsets.count; at += stride) {
-        mal_array_object_store(
-            array, mal_key_index(n++),
-            regexp_substring(vm, s, offsets.pairs[at], offsets.pairs[at + 1]));
+    const i32 *end = offsets.pairs + offsets.count;
+    for (const i32 *pair = offsets.pairs; pair < end; pair += stride) {
+        regexp_dense_append(array, n++, regexp_substring(vm, s, pair[0], pair[1]));
     }
     ret = mal_value_from_object((MalObject *) array);
 
 done:
     regexp_match_offsets_dispose(&offsets);
+    return ret;
+}
+
+static MalValue regexp_match_generic(MalVm *vm, MalValue receiver, MalString *s) {
+    // The partially filled array and the current match belong to this call while user hooks can collect.
+    MalValue roots[4] = {receiver, mal_value_from_string(s), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue ret = MAL_VALUE_UNDEFINED;
+    MalString *flags;
+    if (!regexp_flags_string(vm, receiver, &flags)) {
+        goto done;
+    }
+    bool global = regexp_flags_has(flags, 'g');
+
+    if (!global) {
+        bool ok;
+        MalValue result = regexp_exec_abstract(vm, receiver, s, false, &ok);
+        if (ok) ret = result;
+        goto done;
+    }
+
+    bool full_unicode = regexp_flags_has(flags, 'u') || regexp_flags_has(flags, 'v');
+    if (!regexp_set_last_index(vm, receiver, 0)) {
+        goto done;
+    }
+
+    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
+    roots[2] = mal_value_from_array_object(array);
+    u32 n = 0;
+    while (true) {
+        bool ok;
+        MalValue result = regexp_exec_abstract(vm, receiver, s, false, &ok);
+        if (!ok) {
+            goto done;
+        }
+        if (mal_value_is_null(result)) {
+            ret = n == 0 ? MAL_VALUE_NULL : roots[2];
+            goto done;
+        }
+        roots[3] = result;
+        MalString *match_str;
+        if (!regexp_get_index_string(vm, result, 0, &match_str)) {
+            goto done;
+        }
+        roots[3] = mal_value_from_string(match_str);
+        regexp_dense_append(array, n, roots[3]);
+        if (mal_string_length(match_str) == 0) {
+            i64 this_index;
+            if (!regexp_get_last_index(vm, receiver, &this_index)) {
+                goto done;
+            }
+            i64 next_index = regexp_advance_string_index(s, this_index, full_unicode);
+            if (!regexp_set_last_index(vm, receiver, next_index)) {
+                goto done;
+            }
+        }
+        n++;
+    }
+done:
+    mal_gc_unroot(&root);
     return ret;
 }
 
@@ -2507,51 +2567,7 @@ static MalValue regexp_proto_match(MalVm *vm, MalValue this_value, const MalValu
         return regexp_builtin_exec(
             vm, canonical, this_value, s, REGEXP_BUILTIN_EXEC_RESULT, false, nullptr);
     }
-    MalString *flags;
-    if (!regexp_flags_string(vm, this_value, &flags)) {
-        return mal_value_new_undefined();
-    }
-    bool global = regexp_flags_has(flags, 'g');
-
-    if (!global) {
-        bool ok;
-        MalValue result = regexp_exec_abstract(vm, this_value, s, false, &ok);
-        return ok ? result : mal_value_new_undefined();
-    }
-
-    bool full_unicode = regexp_flags_has(flags, 'u') || regexp_flags_has(flags, 'v');
-    if (!regexp_set_last_index(vm, this_value, 0)) {
-        return mal_value_new_undefined();
-    }
-
-    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
-    u32 n = 0;
-    while (true) {
-        bool ok;
-        MalValue result = regexp_exec_abstract(vm, this_value, s, false, &ok);
-        if (!ok) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_null(result)) {
-            return n == 0 ? mal_value_new_null() : mal_value_from_object((MalObject *) array);
-        }
-        MalString *match_str;
-        if (!regexp_get_index_string(vm, result, 0, &match_str)) {
-            return mal_value_new_undefined();
-        }
-        mal_array_object_store(array, mal_key_index(n), mal_value_from_string(match_str));
-        if (mal_string_length(match_str) == 0) {
-            i64 this_index;
-            if (!regexp_get_last_index(vm, this_value, &this_index)) {
-                return mal_value_new_undefined();
-            }
-            i64 next_index = regexp_advance_string_index(s, this_index, full_unicode);
-            if (!regexp_set_last_index(vm, this_value, next_index)) {
-                return mal_value_new_undefined();
-            }
-        }
-        n++;
-    }
+    return regexp_match_generic(vm, this_value, s);
 }
 
 typedef struct RegexpSubstitutionMatch {

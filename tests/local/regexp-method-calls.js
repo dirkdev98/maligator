@@ -250,6 +250,83 @@ results["match calls an own symbol method with the original receiver and subject
 		return "ba".match(pattern);
 	})();
 
+const collectMatch = globalThis.__mal_collect_garbage ?? collect;
+
+results["global match results retain their order and are writable after growing"] =
+	(() => {
+		const source = Array.from({ length: 48 }, (_, index) => `leaf${index}`).join(" ");
+		const matches = source.match(/(leaf)(\d+)/g);
+		collectMatch();
+		const before = [matches.length, matches.join(",")];
+		matches[0] = "cedar";
+		matches.push("ash");
+		collectMatch();
+		return [before, matches.length, matches[0], matches.at(-1)];
+	})();
+
+results["global match skips inherited setters for new entries"] = (() => {
+	let setterCalls = 0;
+	const setter = {
+		set() {
+			setterCalls++;
+		},
+		configurable: true,
+	};
+	const original = Object.getPrototypeOf(Array.prototype);
+	const inherited = Object.create(original, { 1: setter });
+	const pattern = /a/g;
+	let calls = 0;
+	pattern.exec = () => {
+		const index = calls++;
+		if (index === 0) return { 0: "birch" };
+		if (index === 1) {
+			Object.setPrototypeOf(Array.prototype, inherited);
+			collectMatch();
+			return { 0: "cedar" };
+		}
+		return null;
+	};
+	let canonical, custom;
+	Object.defineProperty(Array.prototype, "0", setter);
+	try {
+		canonical = "birch cedar".match(/[a-z]+/g);
+		custom = "subject".match(pattern);
+	} finally {
+		delete Array.prototype[0];
+		Object.setPrototypeOf(Array.prototype, original);
+	}
+	return [
+		setterCalls,
+		canonical,
+		custom,
+		Object.getPrototypeOf(custom) === Array.prototype,
+	];
+})();
+
+results["a throwing global match propagates the exception after its first result"] =
+	(() => {
+		const pattern = /a/g;
+		const failure = new Error("match value could not be read");
+		let calls = 0;
+		pattern.exec = () => {
+			if (calls++ === 0) return { 0: "birch" };
+			return {
+				get 0() {
+					collectMatch();
+					throw failure;
+				},
+			};
+		};
+		let result = "previous value";
+		let caught;
+		try {
+			result = "subject".match(pattern);
+		} catch (error) {
+			caught = error;
+		}
+		return [caught === failure, result, calls];
+	})();
+
 results["search preserves lastIndex when exec throws"] = (() => {
 	const pattern = /a/g;
 	pattern.lastIndex = 2;
