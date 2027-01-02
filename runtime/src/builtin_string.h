@@ -200,6 +200,8 @@ MalValue mal_builtin_string_html_known(MalVm *vm, MalString *string, MalValue at
 typedef MalValue (*MalStringLeaf)(
     MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_constructor_leaf(MalVm *vm, MalNativeFunctionCallback constructor, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_from_char_code_leaf(MalVm *vm, MalNativeFunctionCallback function, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_from_code_point_leaf(MalVm *vm, MalNativeFunctionCallback function, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_char_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_char_code_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);

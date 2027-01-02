@@ -1,5 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
+import { builtinOfCodes } from "./builtins.ts";
 import type { CallRequest, CallSites, ResultFact } from "./calls.ts";
 import {
 	converts,
@@ -33,6 +34,7 @@ import {
 	fixedCount,
 	forEachValueOperand,
 	Forwarding,
+	hasFamilyFlag,
 	hasLoop,
 	hasOperandList,
 	isBinary,
@@ -502,6 +504,11 @@ function operationRejection(
 		case Op.GuardedCallValue:
 		case Op.GuardedCallMethod:
 			return "call";
+		case Op.BuiltinCall:
+			// What tests codes makes a string of one on its rare paths, such as to match a pattern for
+			// all of Unicode. Callers are better off with a copy of the quick ones.
+			if (builtinOfCodes(ir.a[index]!)) return "call";
+			break;
 		case Op.Invocation:
 			return "arguments";
 		case Op.Rest:
@@ -571,6 +578,15 @@ function quickBody(ir: FamilyIr): FamilyIr | undefined {
 	)
 		? undefined
 		: quick;
+}
+
+/** Whether a function makes a string of a code, and has quick paths that don't. */
+export function testsCodes(ir: FamilyIr): boolean {
+	return (
+		hasFamilyFlag(ir, FamilyFlag.builtinCalls) &&
+		ir.op.some((op, index) => op === Op.BuiltinCall && builtinOfCodes(ir.a[index]!)) &&
+		quickBody(ir) !== undefined
+	);
 }
 
 /** The union of two sets, for a value that depends on both. */

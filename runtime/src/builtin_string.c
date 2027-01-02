@@ -1146,10 +1146,9 @@ static MalValue mal_builtin_string_constructor(MalVm *vm, MalValue this_value, c
 }
 
 static bool mal_builtin_string_code_input(
-    MalVm *vm, const MalValue *values, const f64 *numbers, i32 index,
-    bool code_points, u32 *code_out
+    MalVm *vm, MalValue value, bool code_points, u32 *code_out
 ) {
-    f64 raw = numbers != nullptr ? numbers[index] : mal_builtin_string_arg_to_number(vm, values[index]);
+    f64 raw = mal_builtin_string_arg_to_number(vm, value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     if (!code_points) {
         *code_out = mal_ops_number_to_uint_width(raw, 16);
@@ -1163,18 +1162,35 @@ static bool mal_builtin_string_code_input(
     return true;
 }
 
+/** The string of a few codes that are all units of one byte, or null when one of them is anything else. */
+static MalString *mal_builtin_string_from_bytes(MalVm *vm, const MalValue *values, i32 count) {
+    u8 units[MAL_STRING_INLINE_LATIN1_CODE_UNITS];
+    u32 all = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (!mal_value_is_int32(values[i])) return nullptr;
+        u32 code = (u32) mal_value_to_i32(values[i]);
+        all |= code;
+        units[i] = (u8) code;
+    }
+    return all <= 0xFF ? mal_string_new_inline_latin1(&vm->heap, units, (usize) count) : nullptr;
+}
+
 static MalValue mal_builtin_string_from_codes(
-    MalVm *vm, const MalValue *values, const f64 *numbers, i32 count, bool code_points
+    MalVm *vm, const MalValue *values, i32 count, bool code_points
 ) {
     usize input_count = (usize) count;
     if (input_count == 0) return mal_builtin_string_empty(vm);
     if (input_count == 1) {
         u32 code;
-        if (!mal_builtin_string_code_input(vm, values, numbers, 0, code_points, &code)) return mal_value_new_undefined();
+        if (!mal_builtin_string_code_input(vm, values[0], code_points, &code)) return mal_value_new_undefined();
         if (code <= 0xFFFF) return mal_value_from_string(mal_intrinsic_code_unit(vm, (c16) code));
         c16 pair[2];
         mal_utf16_emit_pair(code, pair);
         return mal_builtin_string_from_units(vm, pair, 2);
+    }
+    if (input_count <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+        MalString *string = mal_builtin_string_from_bytes(vm, values, count);
+        if (string != nullptr) return mal_value_from_string(string);
     }
     if (input_count > MAL_STRING_MAX_CODE_UNITS) {
         mal_builtin_string_throw_length(vm);
@@ -1195,7 +1211,7 @@ static MalValue mal_builtin_string_from_codes(
     usize length = 0;
     for (i32 i = 0; i < count; i++) {
         u32 code;
-        if (!mal_builtin_string_code_input(vm, values, numbers, i, code_points, &code)) {
+        if (!mal_builtin_string_code_input(vm, values[i], code_points, &code)) {
             if (!inline_buffer) gc_free_raw(&vm->heap, code_units);
             return mal_value_new_undefined();
         }
@@ -1222,11 +1238,11 @@ static MalValue mal_builtin_string_from_codes(
 }
 
 static MalValue mal_builtin_string_from_char_code(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    return mal_builtin_string_from_codes(vm, args, nullptr, arg_count, false);
+    return mal_builtin_string_from_codes(vm, args, arg_count, false);
 }
 
 static MalValue mal_builtin_string_from_code_point(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    return mal_builtin_string_from_codes(vm, args, nullptr, arg_count, true);
+    return mal_builtin_string_from_codes(vm, args, arg_count, true);
 }
 
 static bool mal_builtin_string_raw_index_key(
@@ -5173,6 +5189,21 @@ static MAL_COMPILED_CALL MalValue mal_string_direct_from_code_point(MAL_NATIVE_D
     if (count != ~1 || !mal_value_is_int32(first) || (u32) mal_value_to_i32(first) > 0xFFFF)
         MAL_NATIVE_DECLINE();
     MAL_COMPILED_RETURN(vm, mal_string_leaf_unit(vm, (c16) mal_value_to_i32(first)));
+}
+
+MalValue mal_builtin_string_from_char_code_leaf(
+    MalVm *vm, MalNativeFunctionCallback function, MalValue receiver, const MalValue *args, i32 count
+) {
+    if (count == 1 && mal_value_is_int32(args[0])) return mal_string_leaf_unit(vm, (c16) mal_value_to_i32(args[0]));
+    MAL_TAIL_RETURN mal_vm_call_known_native(vm, function, receiver, args, count);
+}
+
+MalValue mal_builtin_string_from_code_point_leaf(
+    MalVm *vm, MalNativeFunctionCallback function, MalValue receiver, const MalValue *args, i32 count
+) {
+    if (count == 1 && mal_value_is_int32(args[0]) && (u32) mal_value_to_i32(args[0]) <= 0xFFFF)
+        return mal_string_leaf_unit(vm, (c16) mal_value_to_i32(args[0]));
+    MAL_TAIL_RETURN mal_vm_call_known_native(vm, function, receiver, args, count);
 }
 
 MAL_DEFINE_NATIVE_LEAF(mal_string_direct_substr, 1, mal_value_is_string(receiver) &&

@@ -7,6 +7,7 @@ import { callbackLoop, LOOP, LOOP_CHECKS, writeLoop } from "./callback-loops.ts"
 import type { CallbackLoop } from "./callback-loops.ts";
 import { familyBytes, FRAME_BYTES, MEAN_BYTES, operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { testsCodes } from "./copies.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	compact,
@@ -359,6 +360,10 @@ function findSites(
 		hasFamilyFlag(ir, FamilyFlag.methodCalls) && hasFamilyFlag(ir, FamilyFlag.closures);
 	if (callees === undefined && !callsBack) return [];
 	const sites: Array<Site> = [];
+	/** The functions that a caller needs only the quick paths of, which it can copy later. */
+	const quick = new Set<string>();
+	for (const family of new Set(callees?.values()))
+		if (!refused.has(family) && testsCodes(bodyOf(family).ir)) quick.add(family);
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	let analysis: FamilyAnalysis | undefined;
 	for (let call = 0; call < ir.length; call++) {
@@ -379,6 +384,7 @@ function findSites(
 			const largest =
 				loop !== undefined ? limits.callback : repeats ? limits.repeated : limits.placed;
 			if (bytes > largest * MEAN_BYTES) continue;
+			if (loop === undefined && quick.has(family)) continue;
 		} else if (callee.ir.length > limits.moved) continue;
 		const made = ir.op[ir.a[call]!] === Op.Closure ? ir.a[call]! : loop?.closure;
 		if (made !== undefined) {

@@ -386,6 +386,25 @@ export function make(first) {
 		expect([...ir.op].filter((op) => CALLS.has(op))).toEqual([op]);
 	});
 
+	test("which tests codes, without the characters it makes for a pattern", () => {
+		const { ir } = planUse(
+			main(`export function use(text) {
+	const isWord = (code) => {
+		if (code < 48) return code === 36
+		if (code < 58) return true
+		if (code < 97) return code === 95
+		if (code < 123) return true
+		return code > 170 && /\\p{L}/u.test(String.fromCharCode(code))
+	}
+	let end = 0
+	while (isWord(text.charCodeAt(end))) end++
+	return isWord(text.charCodeAt(end + 1)) ? end : -1
+}`),
+		);
+		expect([...ir.op].filter((op) => op === Op.BuiltinCall)).toEqual([]);
+		expect([...ir.op].filter((op) => op === Op.Lt).length).toBeGreaterThan(0);
+	});
+
 	test("but not when only a symbol or a bigint takes those paths", () => {
 		const source = (type: string) => `function other(value) { return [value, other] }
 function test(value) { return typeof value === "${type}" || other(${tooLongToCall("value")}) }

@@ -6612,12 +6612,34 @@ function encode<Relocation>(
 			emitPrototypeOf(index, call);
 			return;
 		}
-		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {
+		const first = ir.operands[ir.b[index]!]!;
+		const makesUnit =
+			owner === "String" && ir.c[index] === 1 && (kindsHere(first) & Type.number) !== 0;
+		if (
+			owner === "Object" ||
+			(owner === "String" && !makesUnit) ||
+			builtinHasReceiver(ir.a[index]!) ||
+			callsMath(ir, index)
+		) {
 			call();
 			return;
 		}
 		const slow = asm.label();
 		const done = asm.label();
+		if (makesUnit) {
+			// The VM has the strings of the units that most texts consist of.
+			const unboxed = current.rep[first] === INT32;
+			const unit = unboxed ? readInt(first, T0) : readBoxed(first, T0);
+			if (!unboxed) requireInt32Word(first, unit, slow);
+			loadUnitString(unit, slow);
+			resultBoxed(index, LOADED);
+			asm.bind(done);
+			laterAt(slow, () => {
+				call();
+				asm.jump(done);
+			});
+			return;
+		}
 		if (name === "String") {
 			const value = ir.operands[ir.b[index]!]!;
 			const from = readBoxed(value, T0);

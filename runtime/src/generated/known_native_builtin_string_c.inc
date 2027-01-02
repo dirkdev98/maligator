@@ -149,3 +149,13 @@ MalValue mal_known_native_mal_builtin_string_prototype_trim_start(MalVm *vm, Mal
 }
 const MalNativeFunctionCallback mal_identity_mal_builtin_string_prototype_trim_start =
     mal_builtin_string_prototype_trim_start;
+MalValue mal_known_native_mal_builtin_string_from_char_code(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_string_from_char_code(vm, receiver, args, count, target, callee);
+}
+const MalNativeFunctionCallback mal_identity_mal_builtin_string_from_char_code =
+    mal_builtin_string_from_char_code;
+MalValue mal_known_native_mal_builtin_string_from_code_point(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_string_from_code_point(vm, receiver, args, count, target, callee);
+}
+const MalNativeFunctionCallback mal_identity_mal_builtin_string_from_code_point =
+    mal_builtin_string_from_code_point;

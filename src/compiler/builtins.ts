@@ -114,6 +114,26 @@ function numberTest<Name extends string>(name: Name) {
 	);
 }
 
+function stringOfCodes<Name extends string>(name: Name) {
+	return builtin(
+		"String",
+		name,
+		0,
+		Type.string,
+		CONVERTS,
+		{ prefix: [], repeat: [CONVERTED] },
+		{
+			leaf: true,
+			// A symbol and a BigInt are no Number, and not every Number is a code point.
+			primitive: {
+				effects: RAISES,
+				exception: "possible",
+				use: { prefix: [] },
+			},
+		},
+	);
+}
+
 function method<Name extends string>(
 	name: Name,
 	returns: number,
@@ -290,6 +310,8 @@ export const BUILTINS = [
 	builtin("Object", "getPrototypeOf", 1, Type.object | Type.null, UNKNOWN, {
 		prefix: [ANY_OPERAND],
 	}),
+	stringOfCodes("fromCharCode"),
+	stringOfCodes("fromCodePoint"),
 ] as const satisfies ReadonlyArray<Builtin>;
 
 /** The C callback spelling shared by the generated entries and their identity tests. */
@@ -326,6 +348,11 @@ export function builtinOperandUse(index: number, operand: number): number {
 
 export function builtinResultIsFresh(index: number): boolean {
 	return BUILTINS[index]?.fresh ?? false;
+}
+
+/** Whether a builtin makes the string of the codes that it gets. */
+export function builtinOfCodes(index: number): boolean {
+	return BUILTINS[index]?.owner === "String";
 }
 
 export function builtinMayThrow(index: number): boolean {

@@ -225,6 +225,81 @@ const watched = {
 };
 const place = () => (order.push("place"), 1);
 seen.push(watched.charCodeAt(place()), watched.charCodeAt(3), order);
+// The characters of codes, from what is one unit to what is no code at all.
+const given = [
+	65,
+	0,
+	127,
+	255,
+	256,
+	0x416,
+	0xd83d,
+	0xffff,
+	0x10000,
+	0x10041,
+	0x1f600,
+	0x110000,
+	-1,
+	-0,
+	65.9,
+	1e21,
+	Number.NaN,
+	Infinity,
+	"66",
+	"",
+	null,
+	undefined,
+	true,
+	[67],
+	[1, 2],
+	1n,
+	{ valueOf: () => (asked++, 68) },
+	Symbol("code"),
+];
+const { fromCharCode, fromCodePoint } = String;
+const many = Array.from({ length: 16 }, (_, at) => 97 + at);
+const makers = {
+	unit: (code) => String.fromCharCode(code),
+	point: (code) => String.fromCodePoint(code),
+	twoUnits: (code) => String.fromCharCode(code, 97),
+	twoPoints: (code) => String.fromCodePoint(97, code),
+	severalUnits: (code) => String.fromCharCode(200, code, 65, code, 97),
+	sixteenUnits: (code) => String.fromCharCode(...many.slice(1), code),
+	moreUnits: (code) => String.fromCharCode(...many, code),
+	sixteenPoints: (code) => String.fromCodePoint(code, ...many.slice(1)),
+	noUnits: () => String.fromCharCode(),
+	noPoints: () => String.fromCodePoint(),
+	ownUnit: (code) => fromCharCode(code),
+	ownPoint: (code) => fromCodePoint(code),
+	calledUnit: (code) => String.fromCharCode.call(null, code),
+	appliedPoint: (code) => String.fromCodePoint.apply(undefined, [code, 98]),
+	mappedUnits: (code) => [code, 99].map((each) => String.fromCharCode(each)).join("|"),
+	maskedUnit: (code) => String.fromCharCode(code & 255),
+	halfUnit: (code) => String.fromCharCode(code / 2),
+	comparedUnit: (code) => String.fromCharCode(code) === "A",
+};
+const shown = (text) =>
+	typeof text === "string"
+		? `${text.length}:${Array.from({ length: text.length }, (_, at) => text.charCodeAt(at))}`
+		: text;
+for (const code of given)
+	for (const [name, make] of Object.entries(makers))
+		try {
+			seen.push(`${name} ${shown(make(code))} ${asked}`);
+		} catch (error) {
+			seen.push(`${name} ${error.name} ${asked}`);
+		}
+/** A text from the code points of another one, which a pair of units gives one of. */
+function copied(text) {
+	let made = "";
+	for (let at = 0; at < text.length; at++) {
+		const point = text.codePointAt(at);
+		made += String.fromCodePoint(point);
+		if (point > 0xffff) at++;
+	}
+	return made;
+}
+for (const text of [...texts, ...Object.values(forms)]) seen.push(copied(text) === text);
 // A getter that makes garbage, on an object and with a place that only the call has.
 class Reader {
 	constructor(from) {
