@@ -4923,16 +4923,33 @@ static inline __attribute__((always_inline)) MalValue mal_string_leaf_slice(
     MalVm *vm, MalString *string, usize offset, usize length
 ) {
     if (length == string->length) return mal_value_from_string(string);
-    if (length > 1 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+    if (length != 0 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
         const u8 *units = mal_string_contiguous_latin1(string);
         if (units != nullptr) {
-            MalString *cached = length <= MAL_STRING_INLINE_CODE_UNITS
-                ? mal_vm_cached_tiny_string(vm, units + offset, length) : nullptr;
+            MalString *cached = length == 1 ? mal_vm_cached_code_unit(vm, units[offset])
+                : length <= MAL_STRING_INLINE_CODE_UNITS ? mal_vm_cached_tiny_string(vm, units + offset, length)
+                : nullptr;
             if (cached != nullptr) return mal_value_from_string(cached);
-            return mal_string_leaf_short_copy(vm, units + offset, length);
+            if (length != 1) return mal_string_leaf_short_copy(vm, units + offset, length);
         }
     }
     return mal_string_leaf_other_slice(vm, string, offset, length);
+}
+
+/** Apart, or the compiler computes the clamped bounds for every range before it picks. */
+static __attribute__((noinline)) MalValue mal_string_leaf_clamped_range(
+    MalVm *vm, MalString *string, i64 start, i64 end, MalStringRangeOp operation
+) {
+    const i64 length = string->length;
+    if (operation == MAL_STRING_RANGE_SLICE) {
+        if (start < 0) start += length;
+        if (end < 0) end += length;
+    }
+    start = start < 0 ? 0 : start < length ? start : length;
+    end = end < 0 ? 0 : end < length ? end : length;
+    const i64 first = start < end ? start : end, last = start < end ? end : start;
+    return mal_string_leaf_slice(
+        vm, string, (usize) first, operation == MAL_STRING_RANGE_SLICE && end < start ? 0 : (usize) (last - first));
 }
 
 static inline __attribute__((always_inline)) MalValue mal_string_leaf_range(
@@ -4945,18 +4962,9 @@ static inline __attribute__((always_inline)) MalValue mal_string_leaf_range(
         if (!mal_value_is_int32(args[1])) return MAL_VALUE_EMPTY;
         end = mal_value_to_i32(args[1]);
     }
-    if (operation == MAL_STRING_RANGE_SLICE) {
-        if (start < 0) start += length;
-        if (end < 0) end += length;
-    }
-    start = start < 0 ? 0 : start < length ? start : length;
-    end = end < 0 ? 0 : end < length ? end : length;
-    if (end < start) {
-        if (operation == MAL_STRING_RANGE_SLICE) return mal_builtin_string_empty(vm);
-        i64 swap = start;
-        start = end;
-        end = swap;
-    }
+    // Unsigned, a negative bound is past every length.
+    if ((u64) start > (u64) end || (u64) end > (u64) length)
+        return mal_string_leaf_clamped_range(vm, string, start, end, operation);
     return mal_string_leaf_slice(vm, string, (usize) start, (usize) (end - start));
 }
 
