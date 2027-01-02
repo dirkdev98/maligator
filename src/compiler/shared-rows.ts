@@ -276,14 +276,14 @@ export function requireNumberedRow(
 
 /**
  * ROW = the plain numbered row at `key`, a text of one digit, for the recorded object in CELL,
- * which it takes. A literal and a parser mostly make the numbered rows last and in order, so
- * the last row tells where the one for the digit would be.
+ * which it takes. The last row of a consecutive tail tells where to check for the digit in either order.
  */
 export function requireDigitRow(
 	asm: Machine,
 	target: SharedCodeTarget,
 	key: General,
 	unknown: Label,
+	stores = false,
 ): void {
 	const { CELL, LOADED, ROW, TAG } = target.roles;
 	asm.takeClass(ROW, key, STRING_CLASS, unknown);
@@ -299,6 +299,10 @@ export function requireDigitRow(
 	openNumberedRecord(asm, target);
 	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
 	asm.branchZero64(ROW, true, unknown);
+	if (stores) {
+		asm.load32(LOADED, ROW, TABLE_FLAGS_OFFSET);
+		asm.branchTest32(LOADED, TABLE_STORE_FLAGS, true, unknown);
+	}
 	asm.load32(LOADED, ROW, TABLE_COUNT_OFFSET);
 	asm.branchZero32(LOADED, true, unknown);
 	asm.load64(ROW, ROW, TABLE_ROWS_OFFSET);
@@ -306,7 +310,11 @@ export function requireDigitRow(
 	asm.add64Shifted(CELL, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
 	asm.load32(CELL, CELL, 0);
 	asm.sub32(CELL, CELL, TAG);
+	const within = asm.label();
+	asm.branch32("ls", CELL, LOADED, asm.near(within));
+	asm.negate32(CELL, CELL);
 	asm.branch32("hi", CELL, LOADED, unknown);
+	asm.bind(within);
 	asm.sub32(LOADED, LOADED, CELL);
 	asm.add64Shifted(ROW, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
 	asm.load64(LOADED, ROW, 0);
@@ -463,13 +471,20 @@ export function emitElementStore(
 
 	asm.bind(recorded);
 	const outside = asm.label();
+	const digit = asm.label();
+	const numbered = asm.label();
 	asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, miss);
-	requireNumberedRow(asm, target, key, true, miss, asm.near(outside));
+	requireNumberedRow(asm, target, key, true, miss, asm.near(outside), asm.near(digit));
+	asm.bind(numbered);
 	requireNoBarrier();
 	asm.store64(value, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
 	asm.bind(outside);
 	emitNumberedAppend(asm, target, key, value, miss);
+	asm.bind(digit);
+	requireDigitRow(asm, target, key, miss, true);
+	asm.payload(CELL, object);
+	asm.jump(asm.near(numbered));
 	asm.bind(other);
 }
 
