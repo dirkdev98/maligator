@@ -45,7 +45,7 @@ export const CONSTRUCTOR = 64;
 export interface FamilyViews {
 	/** Pairs of a place and what the family puts there. */
 	readonly gives?: ReadonlyArray<ViewOrigin>;
-	/** The places it takes elements from. */
+	/** The places it takes elements or a length from. */
 	readonly takes?: ReadonlyArray<string>;
 	/** Pairs of the place of a variable among `takes`, and what the whole module calls that. */
 	readonly variables?: ReadonlyArray<string>;
@@ -134,6 +134,9 @@ export class ViewReader {
 				case Op.SetElement:
 				case Op.SetElementSloppy:
 					this.#trace(first, "", taken);
+					break;
+				case Op.GetNamed:
+					if (ir.names[second] === "length") this.#trace(first, "", taken);
 					break;
 				case Op.CallMethod: {
 					if (op[first] !== Op.GetNamed) break;

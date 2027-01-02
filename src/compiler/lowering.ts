@@ -14301,44 +14301,53 @@ function encode<Relocation>(
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
 					const string = boxedKindsHere(receiver) === Type.string;
-					// Only a loop makes up for the code that the length of a typed array takes, or a
-					// place that most likely has one.
+					const viewFirst = !string && likelyView(ir, index) >= 0;
+					// Where nothing says that there is a typed array, only a loop makes up for the code
+					// that its length takes.
 					const view =
-						!string && (analysis.repeats[block] === 1 || likelyView(ir, index) >= 0)
-							? asm.label()
-							: miss;
+						!string && !viewFirst && analysis.repeats[block] === 1 ? asm.label() : miss;
 					const measured = asm.label();
 					// Only an Array can have a length that is no int32.
 					const loadArrayLength = () => {
 						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 						asm.branchBit(LOADED, 31, true, miss);
 					};
+					const measure = () => {
+						if (!mayBeString(receiver)) {
+							arrayReceiver(receiver, object, view);
+							loadArrayLength();
+						} else if ((isLikelyString ??= likelyStrings(ir))(receiver)) {
+							const array = asm.label();
+							asm.takeClass(CELL, object, STRING_CLASS, failing(receiver, object, array));
+							asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
+							laterAt(array, () => {
+								arrayReceiver(receiver, object, view, STRING_CLASS);
+								loadArrayLength();
+								asm.jump(measured);
+							});
+						} else {
+							const other = asm.label();
+							arrayReceiver(receiver, object, other);
+							loadArrayLength();
+							laterAt(other, () => {
+								asm.branchMissedClass(ARRAY_CLASS, STRING_CLASS, false, view);
+								asm.payload(CELL, object);
+								asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
+								asm.jump(measured);
+							});
+						}
+					};
 					if (string) {
 						asm.payload(CELL, object);
 						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
-					} else if (!mayBeString(receiver)) {
-						arrayReceiver(receiver, object, view);
-						loadArrayLength();
-					} else if ((isLikelyString ??= likelyStrings(ir))(receiver)) {
-						const array = asm.label();
-						asm.takeClass(CELL, object, STRING_CLASS, failing(receiver, object, array));
-						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
-						laterAt(array, () => {
-							arrayReceiver(receiver, object, view, STRING_CLASS);
-							loadArrayLength();
-							asm.jump(measured);
-						});
-					} else {
+					} else if (viewFirst) {
 						const other = asm.label();
-						arrayReceiver(receiver, object, other);
-						loadArrayLength();
+						emitCachedViewLength(index, object, stateOffset, other);
 						laterAt(other, () => {
-							asm.branchMissedClass(ARRAY_CLASS, STRING_CLASS, false, view);
-							asm.payload(CELL, object);
-							asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
+							measure();
 							asm.jump(measured);
 						});
-					}
+					} else measure();
 					asm.bind(measured);
 					const compared = comparisonOfLength(index);
 					if (compared !== undefined) {

@@ -92,6 +92,13 @@ test.each([
 		}`,
 	],
 	[
+		"a field that it reads just the length of",
+		`export class Reader {
+			constructor(size) { this.from = new Uint8Array(size) }
+			read(used) { return this.from.length - used }
+		}`,
+	],
+	[
 		"a property of a literal",
 		`export function run(size) { return { from: new Uint8Array(size) } }
 		export function read(holder, index) { return holder.from[index] }`,

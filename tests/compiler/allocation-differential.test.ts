@@ -1825,6 +1825,46 @@ for (const throws of [false, true]) {
 `);
 		});
 
+		test("the length of a field that mostly has a view agrees for whatever else it gets", async () => {
+			await agreeWithNode(`
+class Room {
+	constructor(bytes) { this.bytes = bytes }
+	clear() { this.bytes = new Uint8Array(4) }
+	left(used) { return this.bytes.length - used }
+	fits(size) {
+		const last = size | 0
+		if (last < this.bytes.length) return "fits"
+		return "full"
+	}
+}
+const filled = (size = 6) => Uint8Array.from({ length: size }, (_, at) => at)
+const moved = () => { const bytes = filled(); bytes.buffer.transfer(); return bytes }
+const grown = () => {
+	const bytes = new Uint8Array(new ArrayBuffer(2, { maxByteLength: 8 }))
+	bytes.buffer.resize(8)
+	return bytes
+}
+class Counted extends Uint8Array { get length() { return super.length * 2 } }
+const makers = {
+	filled, moved, grown, empty: () => new Uint8Array(0), part: () => filled().subarray(2, 4), doubles: () => Float64Array.of(1, 2, 3, 4, 5),
+	own: () => Object.defineProperty(filled(), "length", { value: 2 }), named: () => Object.assign(filled(), { name: "six" }),
+	counted: () => new Counted(3), bare: () => Object.setPrototypeOf(filled(), null), other: () => Object.setPrototypeOf(filled(), { length: 5 }),
+	array: () => [1, , 3, 4], huge: () => new Array(2 ** 32 - 1), text: () => "text", joined: () => "te".repeat(process.argv.length),
+	object: () => ({ length: "4" }), getter: () => ({ get length() { throw new RangeError("asked") } }), missing: () => ({}),
+	callable: () => (a, b, c, d) => a, number: () => 5, nothing: () => null, absent: () => undefined,
+	proxy: () => new Proxy([9, 8], { get: (target, key) => key === "length" ? 7 : target[key] }),
+}
+const run = (name, bytes) => {
+	const shows = [name]
+	const room = new Room(bytes)
+	for (const step of [() => room.left(1), () => room.fits(3), () => room.fits("7")])
+		try { shows.push(String(step())) } catch (error) { shows.push(error.constructor.name) }
+	console.log(shows.join(" "))
+}
+for (const name in makers) for (const each of ["filled", "filled", name, name, "filled"]) run(each, makers[each]())
+`);
+		});
+
 		const indexed = `
 function read(view, key) { return view[key] }
 function write(view, key, value) { view[key] = value }
