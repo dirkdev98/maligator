@@ -1001,6 +1001,9 @@ void mal_vm_free(MalVm *vm) {
         free(vm->inherited_property_stub);
     }
     mal_vm_release_ancestry(vm);
+    if (vm->builtin_missing_rows != nullptr)
+        for (u32 row = 0; row < MAL_BUILTIN_MISSING_ROW_COUNT; row++)
+            mal_object_unwatch_own_data(&vm->builtin_missing_rows[row].key);
     free(vm->builtin_missing_rows);
     free(vm->for_in_lists);
     free(vm->value_stack);

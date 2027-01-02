@@ -1472,18 +1472,29 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
 /** Notes that `key`, which a row may know by its address, is on nothing from `start` up, if that is so. */
 static void mal_vm_note_missing_from(MalVm *vm, const MalObject *start, MalValue key, MalKey query) {
     if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects)) return;
-    // Every object on the chain is watched, so any later change to it, including a
-    // reparent, advances the epoch the row records.
-    for (const MalObject *prototype = start; prototype != nullptr; prototype = mal_object_prototype(prototype))
-        if (!prototype->watched_method_proto || mal_object_get_own(prototype, query).present) return;
+    // Any later change to a watched object, including a reparent, advances the epoch the row
+    // records. Function.prototype isn't watched, since a program that replaces one of its methods
+    // would then lose every quick path that relies on the methods of watched objects.
+    const MalObject *functions = nullptr;
+    for (const MalObject *prototype = start; prototype != nullptr; prototype = mal_object_prototype(prototype)) {
+        if (!prototype->watched_method_proto) {
+            if (!mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_FUNCTION_PROTOTYPE)) return;
+            functions = prototype;
+        }
+        if (mal_object_get_own(prototype, query).present) return;
+    }
     if (vm->builtin_missing_rows == nullptr) {
         vm->builtin_missing_rows =
             calloc(MAL_BUILTIN_MISSING_ROW_COUNT, sizeof(MalBuiltinMissingRow));
         if (vm->builtin_missing_rows == nullptr) return;
     }
-    vm->builtin_missing_rows[mal_vm_builtin_missing_hash(start, key)] = (MalBuiltinMissingRow) {
+    MalBuiltinMissingRow *row = &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(start, key)];
+    mal_object_unwatch_own_data(&row->key);
+    *row = (MalBuiltinMissingRow) {
         .key = key, .prototype = start, .watched_epoch = (u32) vm->semantic_epochs.watched_objects,
     };
+    // A change to Function.prototype takes the key out of the row instead.
+    if (functions != nullptr) mal_object_watch_own_data((MalObject *) functions, &row->key);
 }
 
 void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
@@ -2808,7 +2819,8 @@ __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *obje
     MalStubAnswer answer = mal_vm_plain_chain_answer(object, key, function);
     if (answer == MAL_STUB_UNKNOWN) {
         // A walk over the prototypes of a class ends at built-in ones, whose names are in tables.
-        if (object->watched_method_proto) mal_vm_note_missing_from(vm, object, key_value, key);
+        if (object->watched_method_proto || mal_vm_is_intrinsic(vm, object, MAL_INTRINSIC_FUNCTION_PROTOTYPE))
+            mal_vm_note_missing_from(vm, object, key_value, key);
         return;
     }
     mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key_value)] = (MalPropertyStubEntry) {
