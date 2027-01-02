@@ -579,6 +579,11 @@ export function orrLsl(d: Register, n: Register, m: Register, amount: number): n
 	return (0xaa000000 | from | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** ORR x<d>, x<n>, x<m>, LSR #amount */
+export function orrLsr(d: Register, n: Register, m: Register, amount: number): number {
+	return (orrLsl(d, n, m, amount) | (1 << 22)) >>> 0;
+}
+
 /** ADD x<d>, x<n>, w<m>, UXTW. */
 export function addUxtw(d: Register, n: Register, m: Register): number {
 	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
@@ -667,6 +672,12 @@ export function tstImm(n: Register, bitmask: bigint): number | undefined {
 /** CCMP w<n>, w<m>, #0, eq: compares when Z is set, and otherwise leaves that w<n> is lower. */
 export function ccmpWEq(n: Register, m: Register): number {
 	return (0x7a400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
+/** CCMP w<n>, #imm, #0, lo: compares when the carry is clear, and otherwise clears Z. */
+export function ccmpWLoImm(n: Register, imm: number): number {
+	const field = unsigned(imm, 5, "ccmp immediate");
+	return (0x7a403800 | (field << 16) | (register(n) << 5)) >>> 0;
 }
 
 /** CCMP x<n>, x<m>, #0, eq: compares when Z is set, and otherwise clears it. */

@@ -51,6 +51,7 @@ import {
 	Assembler,
 	ccmpEq,
 	ccmpWEq,
+	ccmpWLoImm,
 	eorImm,
 	eorLsl,
 	blr,
@@ -140,6 +141,7 @@ import {
 	negsW,
 	orrImm,
 	orrLsl,
+	orrLsr,
 	orrW,
 	RET as RETURN,
 	scvtfW,
@@ -320,6 +322,18 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	branch64(relation: Relation, a: General, b: General, to: Label): void {
 		this.emit(cmp(a, b));
 		this.#branchOn(CONDITIONS[relation], to);
+	}
+
+	branch32UnlessBelowAnd(
+		a: General,
+		limit: General,
+		b: General,
+		imm: number,
+		to: Label,
+	): void {
+		this.emit(cmpW(a, limit));
+		this.emit(ccmpWLoImm(b, imm));
+		this.#branchOn(Cond.NE, to);
 	}
 
 	#compare32Immediate(a: General, imm: number): void {
@@ -1172,6 +1186,15 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else if (bits === LEAST_STRING) this.emit(eorLsl(to, a, VM, 33));
 		else this.emit(eorImm(to, a, bits));
 		this.emit(lsr(TAG, to, 48));
+		this.branchZero32(TAG, false, other);
+	}
+
+	takeStringAt(to: General, a: General, index: General, other: Label): void {
+		if (to === a || to === index)
+			throw new RangeError("arm64: the miss needs the operands");
+		this.emit(eorLsl(to, a, VM, 33));
+		this.emit(subAsr(TAG, VM, index, INT32_SHIFT));
+		this.emit(orrLsr(TAG, TAG, to, 48));
 		this.branchZero32(TAG, false, other);
 	}
 

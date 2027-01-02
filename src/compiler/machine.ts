@@ -192,6 +192,14 @@ export interface Machine<Relocation = unknown> {
 		temp: General,
 		to: Label,
 	): void;
+	/** To `to` unless `a` is lower than `limit` without their signs, and `b` is `imm`, below 32. */
+	branch32UnlessBelowAnd(
+		a: General,
+		limit: General,
+		b: General,
+		imm: number,
+		to: Label,
+	): void;
 	branchZero32(a: General, zero: boolean, to: Label): void;
 	branchZero64(a: General, zero: boolean, to: Label): void;
 	/** Whether `b` is the negation of `a`, or isn't. Clobbers `a`. */
@@ -549,6 +557,11 @@ export interface Machine<Relocation = unknown> {
 	 * an object. `to` isn't `a`, and has nothing of use at `other`. Clobbers TAG.
 	 */
 	takeClass(to: General, a: General, valueClass: number, other: Label): void;
+	/**
+	 * `takeClass` of the string `a`, which goes to `other` as well unless `index` is an int32.
+	 * `to` isn't `index` either.
+	 */
+	takeStringAt(to: General, a: General, index: General, other: Label): void;
 	/** `branchOtherClass` for a value that `takeClass` found not to have class `missed`. Keeps TAG. */
 	branchMissedClass(missed: number, valueClass: number, is: boolean, to: Label): void;
 	/** Whether `a` is an int32. Clobbers TAG. */

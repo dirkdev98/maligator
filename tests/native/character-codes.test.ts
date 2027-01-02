@@ -29,3 +29,14 @@ it.each(["locked", "mutable"] as const)(
 	},
 	600_000,
 );
+
+it("codes of characters keep what they read from while a getter collects", () => {
+	const binary = buildNativeBinary({
+		fixture,
+		name: "character-codes-precise",
+		compiled: true,
+		nativeStackRoots: "precise",
+		outDir,
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+}, 600_000);

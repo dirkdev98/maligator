@@ -3,6 +3,7 @@ import {
 	INT32_CLASS,
 	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
+	STRING_CLASS,
 	Value,
 	VM_WORDS,
 	VM_WORDS_OFFSET,
@@ -236,6 +237,17 @@ export class X64Machine implements Machine<X64Relocation> {
 	branchTest32(a: number, mask: number, any: boolean, to: number): void {
 		this.#asm.testImm(a, mask);
 		this.#asm.jcc(any ? Cc.ne : Cc.e, to);
+	}
+
+	branch32UnlessBelowAnd(
+		a: number,
+		limit: number,
+		b: number,
+		imm: number,
+		to: number,
+	): void {
+		this.branch32("hs", a, limit, to);
+		this.branch32Immediate("ne", b, imm, to);
 	}
 
 	branch32At(
@@ -1155,6 +1167,11 @@ export class X64Machine implements Machine<X64Relocation> {
 	takeClass(to: number, a: number, valueClass: number, other: number): void {
 		this.branchClass(a, valueClass, false, other);
 		this.payload(to, a);
+	}
+
+	takeStringAt(to: number, a: number, index: number, other: number): void {
+		this.branchInt32(index, false, other);
+		this.takeClass(to, a, STRING_CLASS, other);
 	}
 
 	branchMissedClass(_missed: number, valueClass: number, is: boolean, to: number): void {

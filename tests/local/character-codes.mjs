@@ -143,4 +143,101 @@ function hashesFromEnd(text, past) {
 }
 for (const text of [...texts, ["one", "two"], { length: 3 }, { length: 2.5 }])
 	seen.push(hashesFromEnd(text, 0), hashesFromEnd(text, 2));
+// Texts in every form that the runtime keeps them in, each read from both sides of its ends.
+const joined = (left, right) => left + right;
+const long = "a long text that no cell has room for, ".repeat(3);
+const wide = "één lange tekst met \u0416 en \ud83d\ude00 erin, ".repeat(3);
+let grown = "";
+for (let at = 0; at < 90; at++) grown += String.fromCharCode(97 + (at % 26));
+let grownWide = "";
+for (let at = 0; at < 90; at++) grownWide += String.fromCharCode(1040 + (at % 32));
+const forms = {
+	inline: "short",
+	inlineWide: "\u0416\u0417",
+	long,
+	wide,
+	slice: long.slice(5, 70),
+	sliceOfSlice: long.slice(5, 90).slice(3, 60).slice(1),
+	wideSlice: wide.slice(5, 70),
+	wideSliceOfSlice: wide.slice(5, 90).slice(3, 60).slice(1),
+	narrowPartOfWide: wide.slice(1, 15),
+	grown,
+	grownWide,
+	sliceOfGrown: grown.slice(10, 60),
+};
+const ropes = {
+	rope: () => joined(long, long),
+	wideRope: () => joined(long, wide),
+	sliceOfRope: () => joined(long, long).slice(3, 200),
+	ropeOfRopes: () => joined(joined(long, grown), joined(wide, grownWide)),
+};
+function around(text) {
+	const units = [];
+	for (const at of [-1, 0, 1, 2, text.length - 2, text.length - 1, text.length, 2 ** 31])
+		units.push(text.charCodeAt(at), text[at], text[at] === "a", codeAt.call(text, at));
+	return units;
+}
+for (const [form, text] of Object.entries(forms)) seen.push(form, around(text));
+for (const [form, make] of Object.entries(ropes)) {
+	seen.push(form, around(make()));
+	// The first read puts the units of a rope in one place, for the ones that follow.
+	const text = make();
+	seen.push(hash(text, text.length), hash(text, text.length + 1));
+}
+// A text whose units get wider, or move, between two reads of it.
+function readsAround(text, change) {
+	const before = text.charCodeAt(1);
+	change(text);
+	return [before, text.charCodeAt(1), text.charCodeAt(text.length - 1), text[2]];
+}
+for (const text of [forms.inline, grown, long.slice(7), joined(long, grown)])
+	for (const change of [
+		(text) => text.normalize("NFD"),
+		(text) => Buffer.from(text, "utf16le").length,
+		(text) => `${text}\u0416`.charCodeAt(text.length),
+		(text) => new Map([[text, 1]]).has(text),
+		(text) => text.replace(/[a-c]/gu, "\u0416"),
+	])
+		seen.push(readsAround(text, change));
+// What a call says about a receiver without the method, and about one with another method.
+const calls = {
+	code: (text, at) => text.charCodeAt(at),
+	codeWithPlace: (text, at) => text.charCodeAt(at + 1) | 0,
+	codeInCondition: (text) => (text.charCodeAt(0) === 97 ? "a" : "other"),
+};
+for (const receiver of [null, undefined, 7, {}, [], { charCodeAt: 4 }, Symbol.iterator])
+	for (const [name, call] of Object.entries(calls))
+		try {
+			seen.push(`${name} ${call(receiver, 0)}`);
+		} catch (error) {
+			seen.push(`${name} ${error.name}: ${error.message}`);
+		}
+// The method is read before its arguments, and once.
+const order = [];
+const watched = {
+	get charCodeAt() {
+		order.push("method");
+		return function (at) {
+			order.push(this === watched, at);
+			return 5;
+		};
+	},
+};
+const place = () => (order.push("place"), 1);
+seen.push(watched.charCodeAt(place()), watched.charCodeAt(3), order);
+// A getter that makes garbage, on an object and with a place that only the call has.
+class Reader {
+	constructor(from) {
+		this.from = [from];
+	}
+	get charCodeAt() {
+		const made = [];
+		for (let count = 0; count < 20; count++) made.push({ count: `${count}` });
+		return function (at) {
+			return this.from[0] + at.place[0] + made.length;
+		};
+	}
+}
+for (let at = 0; at < 3; at++)
+	seen.push(new Reader(`reader ${at} `).charCodeAt({ place: [`place ${at} `] }));
 console.log(seen.map(String).join("\n"));

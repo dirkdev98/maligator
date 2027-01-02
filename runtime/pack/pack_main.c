@@ -1430,7 +1430,7 @@ static void mal_poc_check_bitfields(void) {
             MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG |
             5u << MAL_POC_ARRAY_INLINE_CAPACITY_SHIFT |
             5u << MAL_POC_ARRAY_SCAN_START_SHIFT | 1u << MAL_POC_ARRAY_POINTER_FREE_BIT) ||
-        string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT) |
+        string_flags != (UINT64_C(7) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT) |
             (UINT64_C(1) << MAL_POC_STRING_ATOM_BIT) | (UINT64_C(1) << MAL_POC_STRING_NO_INDEX_BIT))) {
         fputs("mal_poc.h: object, array, table, string or symbol bits moved; rebuild the pack against them\n", stderr);
         abort();

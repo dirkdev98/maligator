@@ -185,7 +185,7 @@ import {
 	requireRoom,
 	takeAtom,
 } from "./shared-rows.ts";
-import { emitUnitOfText } from "./shared-text.ts";
+import { emitUnitOfText, textUnit } from "./shared-text.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
 
@@ -1343,6 +1343,7 @@ export const SHARED_BODIES: Readonly<
 		asm.bind(done);
 	},
 	sparseElement,
+	textUnit,
 	siteSlot,
 	siteValue,
 	siteStore,

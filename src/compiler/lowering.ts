@@ -150,10 +150,11 @@ import {
 	STRING_PARENT_OFFSET,
 	STRING_ROPE_STORAGE,
 	STRING_SLICE_START_OFFSET,
+	STRING_INLINE_LATIN1,
 	STRING_INLINE_STORAGE,
+	STRING_KIND_BITS,
 	STRING_LATIN1_BIT,
 	STRING_LENGTH_OFFSET,
-	STRING_STORAGE_SHIFT,
 	STRING_UNITS_OFFSET,
 	TYPED_ARRAY_BUFFER_OFFSET,
 	TYPED_ARRAY_BYTE_OFFSET,
@@ -4010,11 +4011,13 @@ function encode<Relocation>(
 		count: number,
 		leaves = false,
 		isStored = false,
+		readsMethod = false,
 	) => {
 		const { symbol, passes } = nativeCall(code);
 		const pass = (to: General, argument: number) => {
 			const value = ir.operands[start + argument]!;
-			if (body.iterators.has(value)) recordAddress(to, value);
+			if (readsMethod && argument === 0) asm.constant64(to, Value.empty);
+			else if (body.iterators.has(value)) recordAddress(to, value);
 			else readInto(to, value);
 		};
 		let firstArg: FirstArgument | undefined;
@@ -5098,8 +5101,7 @@ function encode<Relocation>(
 				}
 				if (b === STRING_VIEW) {
 					openString(CELL, a, from, no);
-					asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
-					asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
+					asm.load32(TAG, CELL, STRING_FLAGS_OFFSET);
 					const flat = asm.label();
 					asm.branchTest32(TAG, STRING_INDIRECT_STORAGE, false, asm.near(flat));
 					asm.branchTest32(TAG, STRING_ROPE_STORAGE, true, no);
@@ -5183,10 +5185,9 @@ function encode<Relocation>(
 		const branchOnOwnUnit = (unit: number, equal: Label, unequal: Label) => {
 			if (unit > 0xff) return;
 			const elsewhere = asm.label();
-			asm.load64(TAG, T2, STRING_FLAGS_OFFSET);
-			asm.branchBit(TAG, STRING_LATIN1_BIT, false, elsewhere);
-			asm.bits64(T1, TAG, STRING_STORAGE_SHIFT, 3);
-			asm.branch32Immediate("ne", T1, STRING_INLINE_STORAGE, elsewhere);
+			asm.load32(TAG, T2, STRING_FLAGS_OFFSET);
+			asm.lowBits32(T1, TAG, STRING_KIND_BITS);
+			asm.branch32Immediate("ne", T1, STRING_INLINE_LATIN1, elsewhere);
 			asm.load8(TAG, T2, STRING_UNITS_OFFSET);
 			asm.branch32Immediate("eq", TAG, unit, equal);
 			asm.jump(unequal);
@@ -5216,8 +5217,8 @@ function encode<Relocation>(
 					});
 			}
 			if (unit === undefined) {
-				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
-				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
+				asm.load32(TAG, T2, STRING_FLAGS_OFFSET);
+				asm.branchTest32(TAG, 1 << STRING_ATOM_BIT, false, slow);
 			} else {
 				asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
 				asm.branch32Immediate("eq", TAG, 1, slow);
@@ -5275,8 +5276,8 @@ function encode<Relocation>(
 			const mayShare = (kind: number) => (shared & kind) !== 0;
 			/** Goes on when the string whose cell is in T2 is an atom. */
 			const requireAtom = () => {
-				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
-				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, texts);
+				asm.load32(TAG, T2, STRING_FLAGS_OFFSET);
+				asm.branchTest32(TAG, 1 << STRING_ATOM_BIT, false, texts);
 			};
 			/** What `left` needs to be a string, with its cell in T2 after that. */
 			const compareStrings = (isString: boolean) => {
@@ -5960,10 +5961,9 @@ function encode<Relocation>(
 			openString(T2, a, readBoxed(a, T0), none);
 			asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
 			asm.branch32Immediate("ne", TAG, 1, none);
-			asm.load64(TAG, T2, STRING_FLAGS_OFFSET);
-			asm.branchBit(TAG, STRING_LATIN1_BIT, false, elsewhere);
-			asm.bits64(T1, TAG, STRING_STORAGE_SHIFT, 3);
-			asm.branch32Immediate("ne", T1, STRING_INLINE_STORAGE, elsewhere);
+			asm.load32(TAG, T2, STRING_FLAGS_OFFSET);
+			asm.lowBits32(T1, TAG, STRING_KIND_BITS);
+			asm.branch32Immediate("ne", T1, STRING_INLINE_LATIN1, elsewhere);
 			asm.load8(to, T2, STRING_UNITS_OFFSET);
 			laterAt(elsewhere, () => {
 				asm.constant64(ARG2, boxNumber(0));
@@ -7311,14 +7311,18 @@ function encode<Relocation>(
 		return texts;
 	};
 	/**
-	 * Whether the call of the collection method read at `index` can do that read as well, as
-	 * nothing between the two does anything that the read might see.
+	 * Whether the call of the collection method or the `charCodeAt` read at `index` can do that
+	 * read as well, as nothing between the two does anything that the read might see.
 	 */
 	const readsInCall = (index: number): boolean => {
 		const { userStart, users } = analysis.uses;
-		if (!collectionReads.has(index) || userStart[index + 1]! - userStart[index]! !== 1)
-			return false;
+		if (userStart[index + 1]! - userStart[index]! !== 1) return false;
 		const call = users[userStart[index]!]!;
+		if (
+			!collectionReads.has(index) &&
+			!(canLoadCharCodeAt(ir, call) && ir.operands[ir.b[call]!] === index)
+		)
+			return false;
 		if (analysis.blockOf[call] !== analysis.blockOf[index] || enteredAfter < call)
 			return false;
 		for (let between = index + 1; between < call; between++)
@@ -11169,6 +11173,9 @@ function encode<Relocation>(
 	/**
 	 * Loads the unit of the string `a` at `b` into `to`, or goes to `miss` when `a` is no
 	 * string, and to `outside` when it has no unit there. Clobbers the argument registers and RET.
+	 *
+	 * Texts mostly have their units of one byte in the cell, or else in a buffer of their own, so
+	 * the first takes no jump, the other a short way, and only what is rare leaves the function.
 	 */
 	const loadCodeUnit = (
 		a: number,
@@ -11178,23 +11185,46 @@ function encode<Relocation>(
 		outside = miss,
 	) => {
 		const object = readBoxed(a, T1);
-		const indirect = asm.label();
+		const elsewhere = asm.label();
+		const found = asm.label();
 		const loaded = asm.label();
-		openString(ARG3, a, object, miss);
 		// A boxed int32's low word is the int32, so the bounds check and the
 		// indexed load take either form.
 		const unboxed = current.rep[b] === INT32;
+		const testsBoth =
+			!alreadyInt32Word(b) && boxedKindsHere(a) !== Type.string && object !== ARG3;
+		const other = testsBoth ? failing(a, object, miss) : miss;
+		if (!testsBoth) openString(ARG3, a, object, miss);
 		const key = unboxed ? readInt(b, ARG2) : readBoxed(b, ARG2);
-		if (!unboxed) requireInt32Word(b, key, miss);
-		asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
-		asm.branch32("hs", key, CELL, outside);
-		const loadStorage = () => {
-			asm.load64(CELL, ARG3, STRING_FLAGS_OFFSET);
-			asm.shiftRight64(ROW, CELL, STRING_STORAGE_SHIFT);
-		};
-		// Loads the unit at `at` of the flat string in ARG3.
-		const loadFlat = (at: General) => {
-			const twoByte = asm.label();
+		if (testsBoth) asm.takeStringAt(ARG3, object, key, other);
+		else if (!unboxed) requireInt32Word(b, key, miss);
+		asm.loadPair32(CELL, ROW, ARG3, STRING_LENGTH_OFFSET);
+		asm.lowBits32(LOADED, ROW, STRING_KIND_BITS);
+		asm.branch32UnlessBelowAnd(key, CELL, LOADED, STRING_INLINE_LATIN1, elsewhere);
+		asm.addOffset64(T1, ARG3, STRING_UNITS_OFFSET);
+		asm.bind(found);
+		asm.loadInteger("u8", to, T1, key);
+		asm.bind(loaded);
+		laterAt(elsewhere, () => {
+			const indirect = asm.label();
+			const narrow = asm.label();
+			const wide = asm.label();
+			const rare = asm.label();
+			const rope = asm.label();
+			asm.branch32("hs", key, CELL, outside);
+			asm.branchBit(ROW, STRING_LATIN1_BIT, false, wide);
+			asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
+			asm.load64(T1, ARG3, STRING_UNITS_OFFSET);
+			asm.jump(found);
+			asm.bind(indirect);
+			asm.branchTest32(ROW, STRING_ROPE_STORAGE, true, rope);
+			asm.load32(LOADED, ARG3, STRING_SLICE_START_OFFSET);
+			asm.load64(ARG3, ARG3, STRING_PARENT_OFFSET);
+			asm.load32(ROW, ARG3, STRING_FLAGS_OFFSET);
+			asm.branchBit(ROW, STRING_LATIN1_BIT, true, asm.near(narrow));
+			asm.add32(ARG2, key, LOADED);
+			asm.jump(asm.near(rare));
+			asm.bind(narrow);
 			asm.lowBits32(ROW, ROW, 3);
 			asm.embeddedOrPointer(
 				T1,
@@ -11202,30 +11232,19 @@ function encode<Relocation>(
 				STRING_UNITS_OFFSET,
 				ROW,
 				STRING_INLINE_STORAGE,
-				LOADED,
+				CELL,
 			);
-			asm.branchBit(CELL, STRING_LATIN1_BIT, false, asm.near(twoByte));
-			asm.loadInteger("u8", to, T1, at);
-			asm.jump(loaded);
-			asm.bind(twoByte);
-			asm.loadInteger("u16", to, T1, at);
-		};
-		loadStorage();
-		asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
-		loadFlat(key);
-		asm.bind(loaded);
-		laterAt(indirect, () => {
-			const rope = asm.label();
-			asm.branchTest32(ROW, STRING_ROPE_STORAGE, true, rope);
-			asm.load32(LOADED, ARG3, STRING_SLICE_START_OFFSET);
-			asm.add32(ARG2, key, LOADED);
-			asm.load64(ARG3, ARG3, STRING_PARENT_OFFSET);
-			loadStorage();
-			loadFlat(ARG2);
+			asm.add64(T1, T1, LOADED);
+			asm.jump(found);
+			asm.bind(wide);
+			asm.move32(ARG2, key);
+			asm.bind(rare);
+			callBody("textUnit");
+			asm.branchNegative32(LOADED, rope);
+			asm.move32(to, LOADED);
 			asm.jump(loaded);
 			asm.bind(rope);
-			if (unboxed) asm.boxInt32(ARG2, key);
-			else asm.move64(ARG2, key);
+			readInto(ARG2, b);
 			callHelper(HELPERS.codeUnit, (first) => readInto(first, a));
 			asm.move32(to, RET);
 			asm.jump(loaded);
@@ -12467,11 +12486,13 @@ function encode<Relocation>(
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
 				if (canLoadCharCodeAt(ir, index)) {
+					const reads = readByCall === ir.operands[b];
+					readByCall = -1;
 					emitCodeUnit(
 						index,
 						ir.operands[b + 1]!,
 						ir.operands[b + 2]!,
-						() => callRuntime(index, a, b, c, current.guesses),
+						() => callRuntime(index, a, b, c, current.guesses, false, reads),
 						current.guesses,
 					);
 					return;
@@ -13487,11 +13508,8 @@ function encode<Relocation>(
 					const slice = asm.label();
 					const wide = asm.label();
 					const known = asm.label();
-					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
-					const loadStorage = () => {
-						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
-						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
-					};
+					const latin1 = 1 << STRING_LATIN1_BIT;
+					const loadStorage = () => asm.load32(ROW, CELL, STRING_FLAGS_OFFSET);
 					const loadUnits = () => {
 						asm.lowBits32(ROW, ROW, 3);
 						asm.embeddedOrPointer(

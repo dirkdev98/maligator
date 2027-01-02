@@ -1655,6 +1655,47 @@ function contract(target: Target) {
 			}
 		}
 
+	const boxed = (valueClass: number, payload: bigint) =>
+		(BigInt(valueClass & 0xffff) << 48n) | payload;
+	for (const [name, text, index, both] of [
+		["a string and an int32", STRING_CLASS, boxed(INT32_CLASS, 7n), true],
+		["a string and -1", STRING_CLASS, boxed(INT32_CLASS, 0xffff_ffffn), true],
+		["a string and a double", STRING_CLASS, 0x3ff8_0000_0000_0000n, false],
+		["two strings", STRING_CLASS, boxed(STRING_CLASS, 64n), false],
+		["an object and an int32", OBJECT_CLASS, boxed(INT32_CLASS, 7n), false],
+		["two int32s", INT32_CLASS, boxed(INT32_CLASS, 7n), false],
+	] as const)
+		branch(
+			`takeStringAt of ${name}`,
+			[
+				[left, boxed(text, 0x1234_5678_9abcn)],
+				[right, index],
+			],
+			!both,
+			both ? [tag] : [tag, dest],
+			(m, exit) => m.takeStringAt(dest, left, right, exit),
+			both ? [[dest, 0x1234_5678_9abcn]] : [],
+		);
+	for (const [a, limit, b, leaves] of [
+		[4, 5, 9, false],
+		[4, 5, 8, true],
+		[5, 5, 9, true],
+		[6, 5, 9, true],
+		[-1, 5, 9, true],
+		[0, 0, 9, true],
+	] as const)
+		branch(
+			`branch32UnlessBelowAnd of ${a}, ${limit} and ${b}`,
+			[
+				[left, tagged(a)],
+				[right, tagged(limit)],
+				[dest, tagged(b)],
+			],
+			leaves,
+			[tag],
+			(m, exit) => m.branch32UnlessBelowAnd(left, right, dest, 9, exit),
+		);
+
 	const vmInput: Values = [[roles.VM, pointer(64)]];
 	// Below and above every stack: Linux ARM64 places one near the top of 48-bit addresses.
 	for (const limit of [0n, 0xffff_ffff_ff00n]) {

@@ -46,15 +46,19 @@ static_assert(_Alignof(MalStringUtf8) > 1, "encoding pointers must leave the pen
 typedef struct MalString {
     MalHeapHeader header;
     u32 length;
-    /** Streaming content-hash state shares its word with storage and content flags. */
-    u64 hash : 57;
+    /**
+     * Compiled code reads the length and these flags as one pair of words, and compares the
+     * storage and `latin1` with one constant, so they come first and next to each other.
+     */
     MalStringStorage storage : 3;
+    /** Flat payload is one byte per UTF-16 unit; ropes/slices may conservatively clear it. */
+    u32 latin1 : 1;
     u32 hash_valid : 1;
     u32 array_index_impossible : 1;
     /** Canonical VM-lifetime representative in the owning VM's atom table. */
     u32 property_atom : 1;
-    /** Flat payload is one byte per UTF-16 unit; ropes/slices may conservatively clear it. */
-    u32 latin1 : 1;
+    /** Streaming content-hash state shares its word with storage and content flags. */
+    u64 hash : 57;
     union {
         const c16 *code_units;
         const u8 *latin1_units;

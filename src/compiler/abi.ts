@@ -196,6 +196,7 @@ export const SHARED_CODE = {
 	privateShape: "_mal_poc_shared_private_shape",
 	movedFields: "_mal_poc_shared_moved_fields",
 	sparseElement: "_mal_poc_shared_sparse_element",
+	textUnit: "_mal_poc_shared_text_unit",
 	siteSlot: "_mal_poc_shared_site_slot",
 	siteValue: "_mal_poc_shared_site_value",
 	siteStore: "_mal_poc_shared_site_store",
@@ -871,25 +872,28 @@ export const TABLE_PLAIN_NUMBER = 1 | (7 << 2);
 /** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**
- * `MalString`'s word holding its 3-bit storage kind at `STRING_STORAGE_SHIFT` and
- * its `latin1` flag. Kinds with `STRING_INDIRECT_STORAGE` set reach their units
+ * `MalString`'s word holding its storage kind in the lowest 3 bits and its `latin1` flag right
+ * above those. All flags are in the low half of the word, which code loads together with the
+ * length. Kinds with `STRING_INDIRECT_STORAGE` set reach their units
  * through other strings: a slice through the flat one at `STRING_PARENT_OFFSET`, from
  * the unit at `STRING_SLICE_START_OFFSET` on, and a rope, which has `STRING_ROPE_STORAGE`
  * set as well, through two of any kind. The rest are flat, with a pointer to their units
  * at `STRING_UNITS_OFFSET`, or the units themselves there when inline.
  */
 export const STRING_FLAGS_OFFSET = 8;
-export const STRING_STORAGE_SHIFT = 57;
 export const STRING_INDIRECT_STORAGE = 1 << 2;
 export const STRING_ROPE_STORAGE = 1;
 export const STRING_PARENT_OFFSET = 16;
 export const STRING_SLICE_START_OFFSET = 24;
 export const STRING_INLINE_STORAGE = 1;
-export const STRING_LATIN1_BIT = 63;
+export const STRING_LATIN1_BIT = 3;
+/** The bits of both, and what those are for units of one byte in the cell of the string. */
+export const STRING_KIND_BITS = 4;
+export const STRING_INLINE_LATIN1 = STRING_INLINE_STORAGE | (1 << STRING_LATIN1_BIT);
 /** Set in an atom, the one string of its content that literals and property keys share. */
-export const STRING_ATOM_BIT = 62;
+export const STRING_ATOM_BIT = 6;
 /** Set in a string that is known not to be the text of an index. */
-export const STRING_NO_INDEX_BIT = 61;
+export const STRING_NO_INDEX_BIT = 5;
 export const STRING_UNITS_OFFSET = 16;
 /**
  * The first two words of a `MalPocSite`: a shape that has the site's name as an own data
