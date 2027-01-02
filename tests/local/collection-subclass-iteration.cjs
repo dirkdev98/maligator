@@ -28,6 +28,34 @@ const entries = [
 const pairs = new Pairs(entries);
 const more = new More(entries);
 const members = new Members(["x", "y"]);
+
+const dense = new Set();
+dense.add("a");
+dense.add("b");
+dense.add("c");
+const fromDense = Array.from(dense);
+const spreadDense = ["first", ...dense, "last"];
+const cursor = dense.values();
+cursor.next();
+dense.delete("b");
+dense.add("d");
+console.log(
+	fromDense.join(),
+	spreadDense.join(),
+	Array.from(cursor).join(),
+	[...dense].join(),
+);
+
+const numeric = new Set([-0, NaN, 1, 2, 3]);
+const [zero, nan] = Array.from(numeric);
+console.log(Object.is(zero, 0), Number.isNaN(nan));
+const mapped = new Map();
+mapped.set("a", { value: 1 });
+mapped.set("b", { value: 2 });
+const copied = [...mapped.values()];
+mapped.clear();
+console.log(copied.map(({ value }) => value).join());
+
 function show(label) {
 	const answers = [];
 	for (let round = 0; round < 3; round++)
@@ -87,3 +115,16 @@ const seen = new Set();
 for (let round = 0; round < 3000; round++)
 	seen.add(`${round % 2}${iterateOnce(round % 2 === 1)}`);
 console.log([...seen].join(" "));
+
+const add = Object.getOwnPropertyDescriptor(Set.prototype, "add");
+Object.defineProperty(Set.prototype, "add", {
+	configurable: true,
+	get() {
+		throw new Error("empty Set read the adder");
+	},
+});
+try {
+	console.log(new Set().size, new Members().size);
+} finally {
+	Object.defineProperty(Set.prototype, "add", add);
+}

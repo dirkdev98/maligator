@@ -16,6 +16,7 @@ describe("iterating a subclass of Map or Set", () => {
 			fixture,
 			name: "collection-subclass-iteration",
 			outDir,
+			nativeStackRoots: "precise",
 		});
 	}, 300_000);
 

@@ -6494,8 +6494,11 @@ static bool mal_poc_spread_bounded(
         array->length > UINT32_MAX / 4 || !mal_array_object_dense_reserve(array, array->length + bound))
         return false;
     if (mal_value_is_set_object(source)) {
+        MalSetStorage *storage = mal_set_storage(mal_value_to_set_object(source));
+        const MalValue *dense = mal_set_storage_dense_members(storage);
+        if (dense != nullptr) return mal_array_object_dense_append_many(array, dense, bound);
         MalSetIter members;
-        mal_set_iter_init(&members, mal_set_storage(mal_value_to_set_object(source)));
+        mal_set_iter_init(&members, storage);
         MalValue member;
         while (mal_set_iter_next_member(&members, &member))
             mal_array_object_fresh_dense_append_reserved(array, member);

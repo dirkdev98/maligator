@@ -747,6 +747,14 @@ bool mal_set_object_reserve(MalSetObject *set, usize desired_size) {
     return true;
 }
 
+const MalValue *mal_set_storage_dense_members(const MalSetStorage *storage) {
+    if (storage->size != storage->count ||
+        (storage->domain != MAL_SET_KEYS_STRING && storage->domain != MAL_SET_KEYS_IDENTITY)) {
+        return nullptr;
+    }
+    return storage->payload == nullptr ? storage->small : storage->payload;
+}
+
 void mal_set_iter_init(MalSetIter *iter, MalSetStorage *storage) {
     *iter = (MalSetIter) {.storage = storage};
 }

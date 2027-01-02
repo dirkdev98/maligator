@@ -45,6 +45,8 @@ void mal_set_object_compact(MalSetObject *set);
 // Empty/small storage realizes this capacity hint when it first needs a hash index.
 bool mal_set_object_reserve(MalSetObject *set, usize desired_size);
 
+// An ordered, live column that needs no JavaScript value projection, borrowed until mutation.
+const MalValue *mal_set_storage_dense_members(const MalSetStorage *storage);
 void mal_set_iter_init(MalSetIter *iter, MalSetStorage *storage);
 bool mal_set_iter_next(MalSetIter *iter, MalValue *key);
 bool mal_set_iter_next_member(MalSetIter *iter, MalValue *key);

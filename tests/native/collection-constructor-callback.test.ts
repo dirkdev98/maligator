@@ -98,6 +98,7 @@ describe("rooted collection constructor callback contracts", () => {
 					name: `collection-constructor-realms-${primordials}-${compiled}`,
 					compiled,
 					outDir,
+					nativeStackRoots: "precise",
 					mainFile: "runtime/test262_main.c",
 					config: resolveBuildConfig({
 						engine: { primordials, eval: false, realms: true },

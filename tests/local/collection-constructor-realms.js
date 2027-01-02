@@ -132,6 +132,16 @@ function setPairs(next, expectedPrototype) {
 }
 let entryTotal = 0;
 for (const realm of [globalThis, foreign]) {
+	const emptyMap = new realm.Map();
+	const emptySet = new realm.Set();
+	collectGarbage();
+	if (
+		Object.getPrototypeOf(emptyMap) !== realm.Map.prototype ||
+		Object.getPrototypeOf(emptySet) !== realm.Set.prototype ||
+		emptyMap.size !== 0 ||
+		emptySet.size !== 0
+	)
+		throw new Error("empty collection constructor realm");
 	entryTotal += mapPairs(new realm.Map().entries().next, realm.Array.prototype);
 	entryTotal += setPairs(new realm.Set().entries().next, realm.Array.prototype);
 	for (const [iterator, first, second] of [

@@ -27,6 +27,7 @@
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "leak_roots.h"
+#include "map_object.h"
 #include "module_data.h"
 #include "module_loader.h"
 #include "microtask.h"
@@ -35,6 +36,7 @@
 #include "perf_stats.h"
 #include "profile.h"
 #include "proxy_object.h"
+#include "set_object.h"
 #include "text_buffer.h"
 #include "value_ops.h"
 
@@ -3644,9 +3646,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
     return completion;
 }
 
-// `new C(...)` with C itself as new.target, such as every regex literal: no proxy trap,
-// bound target, or prototype from another new.target applies.
-__attribute__((noinline)) MalValue mal_vm_construct_native_self(
+static __attribute__((noinline)) MalValue mal_vm_construct_native_self_callback(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
 ) {
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
@@ -3666,6 +3666,28 @@ __attribute__((noinline)) MalValue mal_vm_construct_native_self(
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
     return value;
+}
+
+// `new C(...)` with C itself as new.target has no proxy trap or bound target.
+__attribute__((noinline)) MalValue mal_vm_construct_native_self(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
+) {
+    if (arg_count == 0) {
+        bool set = callee == vm->intrinsics[MAL_INTRINSIC_SET_CONSTRUCTOR];
+        if (set || callee == vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]) {
+            // The constructor and its immutable prototype are roots of the current
+            // realm. An empty construction reads no adder and runs no iterator.
+            MalObject *prototype = mal_value_to_object(vm->intrinsics[
+                set ? MAL_INTRINSIC_SET_PROTOTYPE : MAL_INTRINSIC_MAP_PROTOTYPE]);
+            vm->gc_native_frames++;
+            MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
+                set ? mal_value_from_set_object(mal_set_object_new(&vm->heap, prototype))
+                    : mal_value_from_map_object(mal_map_object_new(&vm->heap, prototype)));
+            vm->gc_native_frames--;
+            return value;
+        }
+    }
+    return mal_vm_construct_native_self_callback(vm, callee, args, arg_count);
 }
 
 static __attribute__((noinline)) MalCompletion mal_vm_construct_native_completion(

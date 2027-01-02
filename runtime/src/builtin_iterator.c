@@ -1544,15 +1544,22 @@ bool mal_vm_iterator_drain_collection_scalars(
         }
     } else if (cursor->kind == MAL_ITERATOR_SET_VALUES && mal_value_is_set_object(cursor->target)) {
         MalSetObject *set = mal_value_to_set_object(cursor->target);
+        MalSetStorage *storage = mal_set_storage(set);
         usize size = mal_set_object_size(set);
-        usize length = mal_set_storage_order_length(mal_set_storage(set));
+        usize length = mal_set_storage_order_length(storage);
         usize remaining = index < length ? length - index : 0;
         if (!mal_vm_collection_drain_reserve(array, size < remaining ? size : remaining)) return false;
-        MalSetIter iter = {.storage = mal_set_storage(set), .index = index};
-        MalValue key;
-        while (mal_set_iter_next_member(&iter, &key)) {
-            mal_array_object_fresh_dense_append_reserved(array, key);
-            mal_perf_collection_iteration_step(set);
+        const MalValue *dense = mal_set_storage_dense_members(storage);
+        if (dense != nullptr && index <= size) {
+            if (!mal_array_object_dense_append_many(array, dense + index, (u32) (size - index))) return false;
+            for (usize at = index; at < size; at++) mal_perf_collection_iteration_step(set);
+        } else {
+            MalSetIter iter = {.storage = storage, .index = index};
+            MalValue key;
+            while (mal_set_iter_next_member(&iter, &key)) {
+                mal_array_object_fresh_dense_append_reserved(array, key);
+                mal_perf_collection_iteration_step(set);
+            }
         }
     } else if (cursor->kind == MAL_ITERATOR_ARRAY_VALUES &&
         mal_value_is_typed_array_object(cursor->target)) {
