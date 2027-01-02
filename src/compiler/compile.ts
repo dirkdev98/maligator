@@ -44,6 +44,7 @@ export interface Arm64Target {
 	/** How code places values between operations; `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
 	readonly preciseRoots?: true;
+	readonly sharesDispatch?: true;
 }
 
 /** Baseline AAPCS64 ELF objects for the Linux arm64 runtime pack. */
@@ -52,6 +53,7 @@ export interface Arm64ElfTarget {
 	readonly format: "elf";
 	readonly allocation?: AllocationMode;
 	readonly preciseRoots?: true;
+	readonly sharesDispatch?: true;
 }
 
 /** Baseline System V ELF objects for the Linux x86-64 runtime pack. */
@@ -59,6 +61,7 @@ export interface X64Target {
 	readonly arch: "x86-64";
 	readonly allocation?: Exclude<AllocationMode, "narrow" | "narrow-spill-only">;
 	readonly preciseRoots?: true;
+	readonly sharesDispatch?: true;
 }
 
 export interface EmittedFamily {

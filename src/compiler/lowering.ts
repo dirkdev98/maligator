@@ -470,6 +470,8 @@ export interface CodegenOptions {
 	readonly allocation?: AllocationMode;
 	readonly preciseRoots?: true;
 	readonly realms?: true;
+	/** Each call of an unknown function goes through the shared code, where a test can count it. */
+	readonly sharesDispatch?: true;
 }
 
 export class CodegenLimit extends Error {
@@ -7018,7 +7020,7 @@ function encode<Relocation>(
 	const callDispatched = (taken: TakenExit, dropsException = false) => {
 		const entered = asm.label();
 		if (target.sharedCode) {
-			if (realms || once?.[site] === 1) {
+			if (realms || options.sharesDispatch || once?.[site] === 1) {
 				asm.call(SHARED_CODE.dispatch, returnOf(taken, dropsException));
 				return;
 			}

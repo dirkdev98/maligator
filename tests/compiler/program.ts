@@ -178,6 +178,7 @@ export class ProgramHarness {
 		extraObjects: ReadonlyArray<string> = [],
 		options: {
 			readonly preciseRoots?: true;
+			readonly sharesDispatch?: true;
 			readonly staysCalled?: (symbol: string) => boolean;
 			readonly mapFamily?: (object: Uint8Array, summary: FamilySummary) => Uint8Array;
 		} = {},
@@ -185,6 +186,7 @@ export class ProgramHarness {
 		const target = {
 			...this.target,
 			...(options.preciseRoots ? { preciseRoots: true as const } : {}),
+			...(options.sharesDispatch ? { sharesDispatch: true as const } : {}),
 		};
 		const modules = analyzeProgram(files, entry, {
 			mutablePrimordials: this.#pack.primordials === "mutable",
