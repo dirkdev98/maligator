@@ -363,7 +363,9 @@ fn take_parsed(units: &[u16], semantic_flags: u32) -> Option<Rc<BuiltPattern>> {
 fn parse_pattern(units: &[u16], semantic_flags: u32) -> Result<regress::ir::Regex, regress::Error> {
     let regress = regress_flags(semantic_flags);
     let characters = pattern_characters(units, regress.unicode || regress.unicode_sets);
-    Regex::parse(characters.into_iter(), regress)
+    // The parser clones its input to look ahead, and an iterator that owns the characters would
+    // copy all that are left.
+    Regex::parse(characters.iter().copied(), regress)
 }
 
 /// The cached pattern, or a newly parsed one. Only the parse can reject a pattern.
