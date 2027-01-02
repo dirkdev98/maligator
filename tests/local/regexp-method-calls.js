@@ -237,6 +237,48 @@ results["replace saves its captures before calling a reentrant replacer"] = (() 
 	return [result, observed, pattern.lastIndex, RegExp.input];
 })();
 
+results["a function to replace with can collect the text that it is given"] = (() => {
+	const given = [];
+	const replaced = Array.from({ length: 3 }, (_, index) =>
+		`birch ${index} `.repeat(2).replace(/(b)(x)?[a-z]+/g, (...values) => {
+			collect();
+			given.push(values);
+			return {
+				toString() {
+					collect();
+					return `${values[1]}${index}`;
+				},
+			};
+		}),
+	);
+	return [replaced, given];
+})();
+
+results["replaced text can outgrow its first room and turn into UTF-16"] = [
+	["elm", "oak".repeat(60), "\u0101"],
+	["\u0101", "elm", "oak".repeat(200)],
+	["", "elm".repeat(42), "", "ab"],
+].map((pieces) => {
+	let calls = 0;
+	return "a-b-c-d".replace(/[a-d]/g, () => pieces[calls++ % pieces.length]);
+});
+
+results["an exception of a function to replace with ends the call"] = [/b/, /b/g].map(
+	(pattern) => {
+		let calls = 0;
+		const failure = new Error("no replacement");
+		let result = "previous value";
+		try {
+			result = "abcb".replace(pattern, () => {
+				calls++;
+				throw failure;
+			});
+		} catch (error) {
+			return [error === failure, calls, result, pattern.lastIndex];
+		}
+	},
+);
+
 results["match calls an own symbol method with the original receiver and subject"] =
 	(() => {
 		const pattern = /a/;

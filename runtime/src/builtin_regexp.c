@@ -2181,16 +2181,17 @@ static bool regexp_builder_append_units(MalVm *vm, RegexpBuilder *b, const c16 *
         regexp_throw_string_length(vm);
 }
 
-static bool regexp_builder_append_string(MalVm *vm, RegexpBuilder *b, const MalString *s) {
-    return mal_text_buffer_append_string(b, s) == MAL_TEXT_BUFFER_OK ||
-        regexp_throw_string_length(vm);
-}
-
 static bool regexp_builder_append_range(
     MalVm *vm, RegexpBuilder *b, const MalString *s, usize offset, usize length
 ) {
-    return mal_text_buffer_append_range(b, s, offset, length) == MAL_TEXT_BUFFER_OK ||
+    const u8 *units = mal_string_contiguous_latin1(s);
+    return (units != nullptr ? mal_text_buffer_append_latin1(b, units + offset, length)
+        : mal_text_buffer_append_range(b, s, offset, length)) == MAL_TEXT_BUFFER_OK ||
         regexp_throw_string_length(vm);
+}
+
+static bool regexp_builder_append_string(MalVm *vm, RegexpBuilder *b, const MalString *s) {
+    return regexp_builder_append_range(vm, b, s, 0, mal_string_length(s));
 }
 
 static MalValue regexp_builder_finish(MalVm *vm, RegexpBuilder *b) {
@@ -2446,15 +2447,14 @@ static int regexp_collect_fast(
 }
 
 static bool regexp_collection_cached(
-    RegexpLegacyState *state, u32 flags, MalStringSegment pattern, MalStringSegment subject,
+    RegexpLegacyState *state, const MalRegExpObject *re, const MalString *s, const u8 *pattern, const u8 *subject,
     RegexpMatchOffsets *offsets
 ) {
     for (u32 i = 0; i < state->cached_collections; i++) {
         const RegexpCollectionMemo *memo = &state->collections[i];
-        if (memo->flags != flags || memo->pattern_length != pattern.length ||
-            memo->subject_length != subject.length ||
-            (pattern.length != 0 && memcmp(memo->pattern, pattern.latin1_units, pattern.length) != 0) ||
-            (subject.length != 0 && memcmp(memo->subject, subject.latin1_units, subject.length) != 0))
+        if (memo->flags != re->flag_bits || memo->pattern_length != re->source->length ||
+            memo->subject_length != s->length || memcmp(memo->pattern, pattern, re->source->length) != 0 ||
+            memcmp(memo->subject, subject, s->length) != 0)
             continue;
         if (!regexp_match_offsets_reserve(offsets, memo->count)) return false;
         memcpy(offsets->pairs, memo->pairs, memo->count * sizeof(i32));
@@ -2466,20 +2466,20 @@ static bool regexp_collection_cached(
 }
 
 static void regexp_remember_collection(
-    RegexpLegacyState *state, u32 flags, MalStringSegment pattern, MalStringSegment subject,
+    RegexpLegacyState *state, const MalRegExpObject *re, const MalString *s, const u8 *pattern, const u8 *subject,
     const RegexpMatchOffsets *offsets
 ) {
     if (offsets->count > REGEXP_COLLECTION_SLOTS) return;
     u32 i = state->cached_collections < countof(state->collections)
         ? state->cached_collections++ : state->next_collection++ % countof(state->collections);
     RegexpCollectionMemo *memo = &state->collections[i];
-    memo->flags = flags;
-    memo->pattern_length = (u16) pattern.length;
-    memo->subject_length = (u16) subject.length;
+    memo->flags = re->flag_bits;
+    memo->pattern_length = (u16) re->source->length;
+    memo->subject_length = (u16) s->length;
     memo->count = (u16) offsets->count;
     memo->groups = (u16) offsets->groups;
-    if (pattern.length != 0) memcpy(memo->pattern, pattern.latin1_units, pattern.length);
-    if (subject.length != 0) memcpy(memo->subject, subject.latin1_units, subject.length);
+    memcpy(memo->pattern, pattern, re->source->length);
+    memcpy(memo->subject, subject, s->length);
     memcpy(memo->pairs, offsets->pairs, offsets->count * sizeof(i32));
 }
 
@@ -2489,13 +2489,14 @@ static bool regexp_canonical_collect_global(
     MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets
 ) {
     regexp_reset_last_index(re);
-    MalStringSegment pattern, subject;
-    bool cacheable = re->source->length <= REGEXP_COLLECTION_PATTERN &&
-        s->length <= REGEXP_COLLECTION_SUBJECT &&
-        mal_string_try_get_segment(re->source, 0, re->source->length, &pattern) && pattern.latin1 &&
-        mal_string_try_get_segment(s, 0, s->length, &subject) && subject.latin1;
+    const u8 *pattern = nullptr, *subject = nullptr;
+    if (re->source->length <= REGEXP_COLLECTION_PATTERN && s->length <= REGEXP_COLLECTION_SUBJECT) {
+        pattern = mal_string_contiguous_latin1(re->source);
+        subject = mal_string_contiguous_latin1(s);
+    }
+    bool cacheable = pattern != nullptr && subject != nullptr;
     RegexpLegacyState *state = regexp_legacy_state(vm);
-    if (cacheable && regexp_collection_cached(state, re->flag_bits, pattern, subject, offsets)) {
+    if (cacheable && regexp_collection_cached(state, re, s, pattern, subject, offsets)) {
         regexp_legacy_update(vm, s,
             offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
         return true;
@@ -2505,7 +2506,7 @@ static bool regexp_canonical_collect_global(
     if (collected != 0) {
         if (cacheable && collected > 0 &&
             offsets->count >= 2 * REGEXP_COLLECTION_MATCHES * (usize) offsets->groups) {
-            regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
+            regexp_remember_collection(state, re, s, pattern, subject, offsets);
         }
         return collected > 0;
     }
@@ -2979,7 +2980,9 @@ static MalValue regexp_canonical_replace_function(
         regexp_throw_string_length(vm);
         return mal_value_new_undefined();
     }
-    RegexpBuilder accumulated = {0};
+    // Room for most results, which takes no allocation.
+    c16 units[128];
+    RegexpBuilder accumulated = {.heap = &vm->heap, .data = units, .capacity = countof(units), .borrowed = true};
     mal_text_buffer_hint_capacity(&accumulated, mal_string_length(s));
     MalValue ret = mal_value_new_undefined();
     MalValue roots[3] = {mal_value_from_string(s), replacer, mal_value_new_undefined()};
@@ -3028,7 +3031,8 @@ static MalValue regexp_canonical_replace_function(
             roots[2] = completion.value;
         }
         MalString *replacement;
-        if (!mal_vm_to_string(vm, roots[2], &replacement)) goto done;
+        if (mal_value_is_string(roots[2])) replacement = mal_value_to_string(roots[2]);
+        else if (!mal_vm_to_string(vm, roots[2], &replacement)) goto done;
         roots[2] = mal_value_from_string(replacement);
         usize position = (usize) pairs[0];
         if (position >= next_source_position) {
@@ -3056,6 +3060,20 @@ done:
     regexp_match_offsets_dispose(&offsets);
     mal_text_buffer_dispose(&accumulated);
     return ret;
+}
+
+// The same when a method of a string was called, or `MAL_VALUE_EMPTY` for named groups.
+static __attribute__((noinline)) MalValue regexp_string_replace_function(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalValue replacer
+) {
+    const MalRegExpGroupLayout *layout =
+        regexp_matcher(vm, re) == nullptr ? nullptr : regexp_group_layout(vm, re);
+    if (layout == nullptr) return mal_value_new_undefined();
+    if (layout->count != 0) return MAL_VALUE_EMPTY;
+    vm->gc_native_frames++;
+    MalValue result = regexp_canonical_replace_function(vm, re, s, replacer);
+    vm->gc_native_frames--;
+    return result;
 }
 
 static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -3842,8 +3860,8 @@ static __attribute__((noinline)) MalValue regexp_string_global(
         return replaces ? mal_value_from_string(s) : mal_value_new_null();
     }
     if (!replaces) return regexp_canonical_match_global(vm, re, s);
-    return mal_value_is_string(operand)
-        ? regexp_canonical_replace(vm, re, s, mal_value_to_string(operand)) : MAL_VALUE_EMPTY;
+    return mal_value_is_string(operand) ? regexp_canonical_replace(vm, re, s, mal_value_to_string(operand))
+        : regexp_string_replace_function(vm, re, s, operand);
 }
 #endif
 
@@ -3871,14 +3889,14 @@ MalValue mal_regexp_string_method(
         if (!global) return MAL_VALUE_EMPTY;
         [[fallthrough]];
     case MAL_REGEXP_STRING_REPLACE: {
-        // A function is only answered for when nothing matches, since it isn't called then.
         bool text = mal_value_is_string(operand);
         if (!text && !mal_value_is_callable(operand)) return MAL_VALUE_EMPTY;
         if (global) return regexp_string_global(vm, re, s, operand, true);
         if (!regexp_last_index_is_plain(re)) return MAL_VALUE_EMPTY;
         if (text) return regexp_plain_replace(vm, re, s, mal_value_to_string(operand));
         usize start = regexp_plain_start(re);
-        if (!regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start)) return MAL_VALUE_EMPTY;
+        if (!regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start))
+            return regexp_string_replace_function(vm, re, s, operand);
         regexp_plain_miss(re);
         return subject;
     }
@@ -3918,7 +3936,8 @@ bool mal_regexp_try_exact_string_dispatch(
     bool cached = vm->regexp_protocol_methods[protocol].prototype == prototype &&
         regexp_canonical_instance(vm, regexp, &canonical);
     if (cached && symbol_slot != MAL_INTRINSIC_SYMBOL_MATCH_ALL &&
-        (symbol_slot != MAL_INTRINSIC_SYMBOL_REPLACE || (extra_count != 0 && mal_value_is_string(extra[0])))) {
+        (symbol_slot != MAL_INTRINSIC_SYMBOL_REPLACE ||
+            (extra_count != 0 && (mal_value_is_string(extra[0]) || mal_value_is_callable(extra[0]))))) {
         MalRegExpStringMethod answered = symbol_slot == MAL_INTRINSIC_SYMBOL_MATCH ? MAL_REGEXP_STRING_MATCH
             : symbol_slot == MAL_INTRINSIC_SYMBOL_SEARCH ? MAL_REGEXP_STRING_SEARCH
             : symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE ? MAL_REGEXP_STRING_REPLACE : MAL_REGEXP_STRING_SPLIT;

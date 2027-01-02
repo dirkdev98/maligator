@@ -83,7 +83,8 @@ typedef enum MalRegExpStringMethod {
 /**
  * The result of a String method for a primitive string and a RegExp that nothing changed, with
  * the method's second argument or undefined as `operand`. It is the empty value, and nothing
- * has changed, when the answer could run JavaScript or reach a safepoint.
+ * has changed, when a general call has to answer. Only the call of a function to replace with
+ * runs JavaScript or reaches a safepoint, with the arguments in roots of its own.
  */
 MalValue mal_regexp_string_method(
     MalVm *vm, MalRegExpStringMethod method, MalValue subject, MalValue regexp, MalValue operand);
