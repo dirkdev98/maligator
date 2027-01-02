@@ -868,7 +868,9 @@ static void regexp_mark_shared(MalVm *vm, void *data) {
     }
 }
 
-MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags) {
+static __attribute__((noinline)) MalValue regexp_make_shared(
+    MalVm *vm, MalString *pattern, MalString *flags
+) {
     // An object holds the prototype of its realm.
     if (MAL_REALMS || !regexp_template_has_identity(pattern, flags)) {
         return mal_regexp_create(vm, pattern, flags);
@@ -884,6 +886,19 @@ MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags) {
         mal_gc_register_root_source(regexp_mark_shared, nullptr);
     }
     return created;
+}
+
+// A program asks for the same few RegExps over and over, most of which are where their hash
+// says. Strings that have an entry outlive it, so no other string is at their address.
+MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags) {
+    const struct MalRegExpTemplates *templates = vm->regexp_templates;
+    if (templates != nullptr && templates->capacity != 0) {
+        const RegexpTemplate *entry = &templates->entries[regexp_template_home(templates, pattern, flags)];
+        if (entry->pattern == pattern && entry->flags == flags && entry->shared != nullptr) {
+            return mal_value_from_regexp_object(entry->shared);
+        }
+    }
+    return regexp_make_shared(vm, pattern, flags);
 }
 
 // ---------------------------------------------------------------------------
@@ -1333,6 +1348,57 @@ static __attribute__((noinline)) MalShape *regexp_result_shape_create(MalVm *vm,
     return mal_shape_from_string_keys(&vm->heap, keys, has_indices ? 4 : 3);
 }
 
+static __attribute__((noinline)) MalValue regexp_other_capture(MalVm *vm, MalString *s, i32 start, i32 end) {
+    return regexp_substring(vm, s, start, end);
+}
+
+// `units` are those of `mal_string_contiguous_latin1`.
+static inline __attribute__((always_inline)) MalValue regexp_capture(
+    MalVm *vm, MalString *s, const u8 *units, i32 start, i32 end
+) {
+    usize length = (usize) (end - start);
+    // One unit is kept as a string, and longer ones and the whole text take no copy.
+    if (units != nullptr && length - 2 <= MAL_STRING_INLINE_LATIN1_CODE_UNITS - 2 && length != s->length) {
+        return mal_value_from_string(mal_string_new_inline_latin1(&vm->heap, units + start, length));
+    }
+    if (length == 0) return mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
+    return regexp_other_capture(vm, s, start, end);
+}
+
+// The result of a match without names and indices, in one cell with `room` for elements, an
+// even number.
+static inline __attribute__((always_inline)) MalValue regexp_plain_result(
+    MalVm *vm, MalShape *shape, MalString *s, const u8 *units, const i32 *caps, i32 ngroups, u32 room
+) {
+    assert(ngroups > 0 && (u32) ngroups <= room && room % 2 == 0);
+    MalValue input = mal_value_from_string(s);
+    MalArrayObject *array = mal_array_object_new_shaped_cell(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), shape, 3, room);
+    MalValue *elements = mal_array_object_inline_elements(array);
+    MalValue *fields = (MalValue *) ((MalObjectFieldStorage *) (elements + room))->fields;
+    fields[0] = mal_value_from_i32(caps[0]);
+    fields[1] = input;
+    fields[2] = mal_value_new_undefined();
+    // Allocation cannot collect or enter JS. A concurrent marker may observe
+    // spare slots, and the whole match makes this vector pointer-bearing.
+    for (u32 i = 0; i < room; i += 2) {
+        elements[i] = elements[i + 1] = mal_value_new_undefined();
+        // Without this the loop becomes a library call, slower for a few slots.
+        __asm__ volatile("");
+    }
+    elements[0] = regexp_capture(vm, s, units, caps[0], caps[1]);
+    for (i32 i = 1; i < ngroups; ++i) {
+        if (caps[2 * i] >= 0) elements[i] = regexp_capture(vm, s, units, caps[2 * i], caps[2 * i + 1]);
+    }
+    array->dense_count = (u32) ngroups;
+    array->length = (u32) ngroups;
+    if (mal_heap_mark_is_old(array->object.header.mark)) {
+        mal_gc_card(&array->object.header, input);
+        for (i32 i = 0; i < ngroups; ++i) mal_gc_card(&array->object.header, elements[i]);
+    }
+    return mal_value_from_array_object(array);
+}
+
 static __attribute__((noinline)) MalValue regexp_new_result(
     MalVm *vm, MalRegExpObject *re, MalString *s, const i32 *caps, i32 ngroups
 ) {
@@ -1343,37 +1409,26 @@ static __attribute__((noinline)) MalValue regexp_new_result(
         ? &vm->regexp_result_indices_shape
         : &vm->regexp_result_shape;
     if (*shape_slot == nullptr) *shape_slot = regexp_result_shape_create(vm, has_indices);
-
-#if !MAL_PERF_STATS
-    if (!has_indices && layout->count == 0 && ngroups <= (i32) MAL_ARRAY_INLINE_CAPACITY_MAX) {
-        MalValue input = mal_value_from_string(s);
-        MalArrayObject *array = mal_array_object_new_shaped_cell(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-            *shape_slot, 3, (u32) ngroups);
-        MalValue *fields = (MalValue *) array->object_storage.external->fields;
-        fields[0] = mal_value_from_i32(caps[0]);
-        fields[1] = input;
-        fields[2] = mal_value_new_undefined();
-        // Allocation cannot collect or enter JS. A concurrent marker may observe
-        // spare slots, and the whole match makes this vector pointer-bearing.
-        if (mal_heap_concurrent_objects_possible() && vm->heap.concurrent_objects) {
-            for (i32 i = 0; i < ngroups; ++i) {
-                array->elements[i] = mal_value_new_undefined();
-                // Without this the loop becomes a library call, slower for a few slots.
-                __asm__ volatile("");
-            }
-        }
-        regexp_capture_values(vm, s, caps, ngroups, array->elements);
-        array->dense_count = (u32) ngroups;
-        array->length = (u32) ngroups;
-        if (mal_heap_mark_is_old(array->object.header.mark)) {
-            mal_gc_card(&array->object.header, input);
-            for (i32 i = 0; i < ngroups; ++i) mal_gc_card(&array->object.header, array->elements[i]);
-        }
-        return mal_value_from_array_object(array);
+    if (!MAL_PERF_STATS && !has_indices && layout->count == 0 && ngroups <= (i32) MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        return regexp_plain_result(
+            vm, *shape_slot, s, mal_string_contiguous_latin1(s), caps, ngroups, ((u32) ngroups + 1) & ~1u);
     }
-#endif
     return regexp_new_result_from_values(vm, s, caps, ngroups, *shape_slot, layout, has_indices);
+}
+
+// The room in most results, as in other small arrays. That makes the size of the cell a constant.
+enum { REGEXP_FEW_GROUPS = 4 };
+
+// The same for a caller in which most results are made, without another frame for those.
+static inline __attribute__((always_inline)) MalValue regexp_new_result_in(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, const i32 *caps, i32 ngroups
+) {
+    const MalRegExpGroupLayout *layout = re->group_layout;
+    MalShape *shape = vm->regexp_result_shape;
+    return !MAL_PERF_STATS && ngroups <= REGEXP_FEW_GROUPS && layout != nullptr && layout->count == 0 &&
+            shape != nullptr && (re->flag_bits & MAL_REGEXP_JS_HAS_INDICES) == 0
+        ? regexp_plain_result(vm, shape, s, units, caps, ngroups, REGEXP_FEW_GROUPS)
+        : regexp_new_result(vm, re, s, caps, ngroups);
 }
 
 // Shapes RegExpBuiltinExec's result for a match whose lastIndex effects are done.
@@ -1566,9 +1621,7 @@ static inline void regexp_plain_miss(const MalRegExpObject *re) {
     if (regexp_moves_last_index(re)) *regexp_last_index_slot(re) = mal_value_from_i32(0);
 }
 
-// Compiled code can enter each of these for a call of its own. A match that leaves `lastIndex`
-// alone keeps less over the search.
-static inline __attribute__((always_inline)) MalValue regexp_plain_exec_as(
+static __attribute__((noinline)) MalValue regexp_plain_exec_from(
     MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, bool moves
 ) {
     const i32 *caps;
@@ -1576,20 +1629,8 @@ static inline __attribute__((always_inline)) MalValue regexp_plain_exec_as(
     if (ngroups == 0) return mal_value_new_null();
     if (ngroups < 0) MAL_COMPILED_RETURN(vm, mal_value_new_undefined());
     MAL_COMPILED_RETURN(vm, ngroups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2
-        ? regexp_new_result(vm, re, s, caps, ngroups)
+        ? regexp_new_result_in(vm, re, s, units, caps, ngroups)
         : regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_RESULT, caps, ngroups, nullptr));
-}
-
-static __attribute__((noinline)) MalValue regexp_plain_exec_moving(
-    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
-) {
-    return regexp_plain_exec_as(vm, re, s, units, start, true);
-}
-
-static __attribute__((noinline)) MalValue regexp_plain_exec_staying(
-    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
-) {
-    return regexp_plain_exec_as(vm, re, s, units, start, false);
 }
 
 static inline MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalString *s) {
@@ -1599,10 +1640,11 @@ static inline MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalStri
         regexp_plain_miss(re);
         return mal_value_new_null();
     }
-    return regexp_moves_last_index(re) ? regexp_plain_exec_moving(vm, re, s, units, start)
-        : regexp_plain_exec_staying(vm, re, s, units, start);
+    return regexp_plain_exec_from(vm, re, s, units, start, regexp_moves_last_index(re));
 }
 
+// Compiled code can enter each of these for a call of its own. A match that leaves `lastIndex`
+// alone keeps less over the search.
 static inline __attribute__((always_inline)) MalValue regexp_plain_test_as(
     MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, bool moves
 ) {

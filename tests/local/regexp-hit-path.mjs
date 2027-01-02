@@ -64,6 +64,41 @@ results.inputSetter = (() => {
 	return steps;
 })();
 
+results.capturesOfEachLengthAndCount = (() => {
+	const steps = [];
+	const text = "-abcdefghijklmnopqrstuvwxyz-";
+	for (const length of [0, 1, 2, 15, 16, 17, 26]) {
+		for (const groups of [0, 1, 2, 3, 4, 5, 13, 14]) {
+			const source = `-?([a-z]{${length}})${"([a-z]?)(0)?".repeat(7)}`;
+			const some =
+				source.split(")").slice(0, groups).join(")") + (groups > 0 ? ")" : "-?[a-z]*");
+			for (const flags of ["", "y"]) {
+				const pattern = new RegExp(some.endsWith("(0)") ? `${some}?` : some, flags);
+				for (const subject of [...shapes(text), wide(text), text.slice(1, 1 + length)]) {
+					pattern.lastIndex = 0;
+					steps.push(describe(pattern.exec(subject)), describe(subject.match(pattern)));
+				}
+			}
+		}
+	}
+	return steps;
+})();
+
+results.resultsThatGrow = (() => {
+	const steps = [];
+	for (const pattern of [/b/, /(b)/, /(b)(c)/, /(b)(x)?(c)/, /(b)(c)(d)(x)?/]) {
+		const match = pattern.exec("abcde");
+		for (let i = 0; i < 4; i++) {
+			match.push(`added ${i}`);
+			steps.push([match.length, [...match], match.index, match.input]);
+		}
+		match.length = 1;
+		match[3] = "set";
+		steps.push([Object.keys(match), match[1], match[2], match[3]]);
+	}
+	return steps;
+})();
+
 results.manyGroups = (() => {
 	const re = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)?(l)/;
 	const steps = [describe(re.exec("xabcdefghijlz")), statics()];

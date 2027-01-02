@@ -220,6 +220,14 @@ bool mal_array_object_try_fresh_dense_reserve_exact(
     return true;
 }
 
+// Apart, as it keeps registers over calls that an append into spare room doesn't make.
+static __attribute__((noinline)) bool mal_array_object_fresh_dense_append_growing(
+    MalArrayObject *array, MalValue value
+) {
+    return mal_array_object_dense_reserve(array, array->dense_count + 1) &&
+        mal_array_object_fresh_dense_append(array, value);
+}
+
 bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value) {
     u32 index = array->dense_count;
     if (array->dense_deopted || !array->object.extensible || !array->length_writable ||
@@ -227,9 +235,7 @@ bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value) 
         return false;
     }
 
-    if (!mal_array_object_dense_reserve(array, index + 1)) {
-        return false;
-    }
+    if (index >= array->capacity) return mal_array_object_fresh_dense_append_growing(array, value);
 
     // This slot was outside the traced [0, dense_count) region, so no SATB deletion
     // barrier is needed. Publish the value before extending that traced region.
