@@ -769,6 +769,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	loadFrame(to: General, offset: number): void {
+		// Memory gives what was just stored some cycles later than the register has it.
+		const stored = this.justStored(SP, offset);
+		if (stored !== undefined) {
+			if (stored !== to) this.emit(mov(to, stored));
+			return;
+		}
 		if (offset <= DIRECT_OFFSET) this.emit(ldr(to, SP, offset));
 		else this.emit(ldr(to, this.#farFrame(offset), offset & 0xfff));
 	}

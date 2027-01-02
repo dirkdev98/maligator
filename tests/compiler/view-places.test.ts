@@ -108,6 +108,40 @@ test.each([
 });
 
 test.each([
+	"Buffer.from(text)",
+	"Buffer.concat([text, text])",
+	"new TextEncoder().encode(text)",
+	"textEncoder.encode(text)",
+	"Uint8Array.fromBase64(text)",
+	"hash.digest()",
+	"node.readFileSync(text)",
+	"node.randomBytes(8)",
+])("the name of what makes bytes tells that `%s` gives them", (made) => {
+	expect(
+		expected(`
+			const textEncoder = new TextEncoder()
+			function read(from, index) { return from[index] }
+			export function run(text, hash, node, index) { return read(${made}, index) }
+		`),
+	).toEqual([TypedArrayKind.uint8]);
+});
+
+test.each([
+	"Array.from(text)",
+	"text.concat(text)",
+	'hash.digest("hex")',
+	'node.readFileSync(text, "utf8")',
+	"text.encode(text)",
+])("`%s` may give anything", (made) => {
+	expect(
+		expected(`
+			function read(from, index) { return from[index] }
+			export function run(text, hash, node, index) { return read(${made}, index) }
+		`),
+	).toEqual([]);
+});
+
+test.each([
 	["a numeric reader", "this.from.readUInt32BE(offset)"],
 	["a text reader", 'this.from.toString("utf8", 0, offset)'],
 ])("%s takes a Buffer byte view from a field", (_reader, expression) => {

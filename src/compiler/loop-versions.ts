@@ -2318,8 +2318,9 @@ class Copies {
 		const askView = (receiver: Receiver) => {
 			if (receiver.dynamic || seenViews.has(receiver)) return;
 			seenViews.add(receiver);
-			const { value, kind } = receiver;
-			test(this.#add(Op.IsView, early(value), kind, this.#asks(receiver), position));
+			const { value, kind, lengths: reads } = receiver;
+			const at = reads.length > 0 ? ir.position[reads[0]!]! : position;
+			test(this.#add(Op.IsView, early(value), kind, this.#asks(receiver), at));
 			body.push(...found.get(receiver)!);
 		};
 		if (keptRows.size > 0) {

@@ -449,20 +449,18 @@ export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 }
 
 /**
- * A read of the `length` of the array `view`, whose site tells a guard what the runtime found,
- * or -1. A guard that reads a module variable finds one in the loop, which reads it as well.
+ * The read of `length` whose site tells the guard `test` what the runtime found, or -1. That is
+ * one of the same value or, where the guard makes its own read of a variable or a field that
+ * the loop reads on every turn, the one that the guard has the position of.
  */
-export function lengthRead(ir: FamilyIr, view: number): number {
-	const isView = (value: number) =>
-		value === view ||
-		(ir.op[value] === Op.ModuleRead &&
-			ir.op[view] === Op.ModuleRead &&
-			ir.a[value] === ir.a[view] &&
-			ir.b[value] === ir.b[view]);
-	return ir.op.findIndex(
-		(op, read) =>
-			op === Op.GetNamed && ir.names[ir.b[read]!] === "length" && isView(ir.a[read]!),
-	);
+export function lengthRead(ir: FamilyIr, test: number): number {
+	const find = (isOf: (read: number) => boolean) =>
+		ir.op.findIndex(
+			(op, read) =>
+				op === Op.GetNamed && ir.names[ir.b[read]!] === "length" && isOf(read),
+		);
+	const same = find((read) => ir.a[read] === ir.a[test]);
+	return same >= 0 ? same : find((read) => ir.position[read] === ir.position[test]);
 }
 
 /**

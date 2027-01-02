@@ -1438,6 +1438,9 @@ const CELL_KINDS_SHIFT = 20;
 const CELL_VIEW_LOW_BITS = CELL_KINDS_SHIFT - CELL_SLOT_BITS;
 const CELL_VIEW_HIGH = 1 << 28;
 
+/** In the place of the kind of a typed array: a `TextEncoder`, which makes bytes of text. */
+export const ENCODER_VIEW = 14;
+
 /** In the place of the kinds of a cell: all it gets is one built-in function, of locked ones. */
 export const LOCKED_FUNCTION = 0;
 
@@ -1456,7 +1459,7 @@ export interface CellFacts {
 	readonly filled?: boolean | undefined;
 	/** The `Type` bits of what it gets, without the `undefined` of an empty one, or `LOCKED_FUNCTION`. */
 	readonly kinds?: number | undefined;
-	/** The `TypedArrayKind` of the array that its declaration most likely gives it. */
+	/** The `TypedArrayKind` of what its declaration most likely gives it, or `ENCODER_VIEW`. */
 	readonly view?: number | undefined;
 }
 
@@ -1506,7 +1509,7 @@ export function isLockedCell(cell: number): boolean {
 	);
 }
 
-/** The `TypedArrayKind` of the array that the cell most likely holds, or -1. */
+/** The `TypedArrayKind` of the array that the cell most likely holds, `ENCODER_VIEW` or -1. */
 export function cellView(cell: number): number {
 	const bits = cellBits(cell);
 	const low = (bits >> CELL_SLOT_BITS) & ((1 << CELL_VIEW_LOW_BITS) - 1);

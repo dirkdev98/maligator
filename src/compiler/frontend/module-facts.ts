@@ -1,7 +1,7 @@
 import type { ImportRecord } from "../analyzed-module.ts";
 import { encodeConstant } from "../facts.ts";
 import type { ConstantExpression } from "../facts.ts";
-import { BINARY_OPERATORS } from "../ir.ts";
+import { BINARY_OPERATORS, ENCODER_VIEW } from "../ir.ts";
 import { lockedMemberPath, lockedPathKind } from "../locked-write-policy.ts";
 import type { ModuleReach, ReachUse } from "../module-graph.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
@@ -458,7 +458,8 @@ export function valueKinds(
 
 /**
  * The `TypedArrayKind` of the array that an initializer makes with a constructor that
- * `isGlobal` finds unbound, or -1. Its callee comes first and the call last.
+ * `isGlobal` finds unbound, `ENCODER_VIEW` for a `TextEncoder`, or -1. Its callee comes first
+ * and the call last.
  */
 export function initialView(
 	reader: BodyReader,
@@ -478,7 +479,8 @@ export function initialView(
 	const callee = moduleOpAt(reader, from);
 	if (callee !== HirOp.ReadBinding && callee !== HirOp.CalleeBinding) return -1;
 	const name = reader.bindingName(reader.operand);
-	return isGlobal(name) ? viewNamed(name) : -1;
+	if (!isGlobal(name)) return -1;
+	return name === "TextEncoder" ? ENCODER_VIEW : viewNamed(name);
 }
 
 /**

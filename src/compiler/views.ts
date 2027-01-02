@@ -5,6 +5,7 @@ import {
 	callsMethod,
 	cellSlot,
 	cellView,
+	ENCODER_VIEW,
 	Op,
 	receiverOf,
 	STRING_VIEW,
@@ -43,7 +44,13 @@ const MAKE_BYTES: ReadonlySet<string> = new Set([
 	"alloc",
 	"allocUnsafe",
 	"allocUnsafeSlow",
+	"fromBase64",
+	"fromHex",
+	"randomBytes",
 ]);
+
+/** Methods that make bytes of whatever they get, when `Buffer` has them. */
+const BUFFER_MAKERS: ReadonlySet<string> = new Set(["concat", "from", "of"]);
 
 /** The `TypedArrayKind` of the arrays that the global constructor `name` makes, or -1. */
 export function viewNamed(name: string): number {
@@ -176,7 +183,10 @@ function madeView(ir: FamilyIr, value: number): number {
 		ir.op[constructor] === Op.Global ? viewNamed(ir.names[ir.a[constructor]!]!) : -1;
 	if (op === Op.Runtime)
 		return ir.a[value] === CONSTRUCT ? made(ir.operands[ir.b[value]!]!) : -1;
-	if (op === Op.ModuleRead) return cellView(ir.c[value]!);
+	if (op === Op.ModuleRead) {
+		const held = cellView(ir.c[value]!);
+		return held === ENCODER_VIEW ? -1 : held;
+	}
 	if (op === Op.Call || op === Op.GuardedCallValue) return returnedView(ir, value);
 	if (op === Op.GuardedCallMethod) {
 		const kind = returnedView(ir, value);
@@ -193,18 +203,46 @@ function madeView(ir: FamilyIr, value: number): number {
 	return kept === undefined ? -1 : expectedView(ir, kept);
 }
 
+/** What the source calls a value: a global, a variable of a function around it, or a property. */
+function nameOf(ir: FamilyIr, value: number): string | undefined {
+	switch (ir.op[value]) {
+		case Op.Global:
+			return ir.names[ir.a[value]!];
+		case Op.CaptureRead:
+			return ir.bindings[ir.a[value]!];
+		case Op.ModuleRead:
+			return cellView(ir.c[value]!) === ENCODER_VIEW ? "TextEncoder" : undefined;
+		case Op.GetNamed:
+		case Op.ProvenRead:
+			return ir.names[ir.b[value]!];
+		case Op.Runtime:
+			return ir.a[value] === CONSTRUCT
+				? nameOf(ir, ir.operands[ir.b[value]!]!)
+				: undefined;
+		default:
+			return undefined;
+	}
+}
+
 /**
- * Whether a call of `method` most likely gives a `Buffer`, by what the source names. Its
+ * Whether a call of `method` most likely gives bytes, by what the source names. Its
  * arguments start `before` operands in.
  */
 function makesBytes(ir: FamilyIr, call: number, method: number, before: number): boolean {
 	if (ir.op[method] !== Op.GetNamed) return false;
 	const name = ir.names[ir.b[method]!]!;
 	if (MAKE_BYTES.has(name)) return true;
+	const count = ir.c[call]! - before;
+	// Without an encoding these give the bytes themselves.
+	if (name === "digest") return count === 0;
+	if (name === "readFileSync") return count === 1;
+	const owner = nameOf(ir, receiverOf(ir, ir.a[method]!));
+	if (name === "encode") return owner !== undefined && /encoder$/i.test(owner);
+	if (BUFFER_MAKERS.has(name) && owner === "Buffer") return true;
 	// Only the bytes of a text take an encoding, where `Array.from` has a function.
 	return (
 		name === "from" &&
-		ir.c[call]! > before + 1 &&
+		count > 1 &&
 		ir.op[ir.operands[ir.b[call]! + before + 1]!] === Op.String
 	);
 }

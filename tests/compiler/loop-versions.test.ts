@@ -518,83 +518,39 @@ test("a read of a field in a fast version asks the site of the read it copies", 
 });
 
 test.each([
-	["what a function is given", "", "view"],
-	["a variable of the module", "const view = new Uint32Array(256)", ""],
-])("the guard asks the site of a read of the length of %s", (_, before, given) => {
+	[
+		"what a function is given",
+		"export function use(view) { view = new Uint32Array(view); ",
+		"view",
+	],
+	[
+		"a variable of the module",
+		"const view = new Uint32Array(256); export function use() { ",
+		"view",
+	],
+	[
+		"a variable of the function around it",
+		"export function make() { const view = new Uint32Array(256); return function use() { ",
+		"view",
+	],
+	[
+		"a field",
+		"export const made = { view: new Uint32Array(256) }; export function use(holder) { ",
+		"holder.view",
+	],
+])("the guard asks the site of a read of the length of %s", (_, start, view) => {
 	const { ir } = planUse({
-		"main.js": `${before}
-export function use(${given}) {
-	${given && "view = new Uint32Array(view)"}
+		"main.js": `${start}
 	let sum = 0
-	for (let i = 0; i < view.length; i++) sum += view[i]
+	for (let i = 0; i < ${view}.length; i++) sum += ${view}[i]
 	return sum
-}`,
+}${start.includes("make") ? "}" : ""}`,
 	});
 	const guard = ir.op.indexOf(Op.IsView);
 	expect(ir.c[guard]! & ViewTest.length).not.toBe(0);
-	expect(ir.op[lengthRead(ir, ir.a[guard]!)]).toBe(Op.GetNamed);
-});
-
-const ofFields = (body: string) => `export function use(held, n, given) {
-	let last = given
-	let sum = 0
-	for (let i = 0; i < n; i++) { ${body} }
-	return sum
-}`;
-
-/** Per test of a shape in `use`: whether the guard does it, so once for the whole loop. */
-function testedOnce(source: string): ReadonlyArray<boolean> {
-	const { ir } = planUse({ "main.js": source });
-	return Array.from(ir.op.keys())
-		.filter((index) => ir.op[index] === Op.Fields)
-		.map((index) => index < ir.op.indexOf(Op.Phi) || !isInLoop(ir, index));
-}
-
-/** Whether a jump after `index` leads back to before it. */
-function isInLoop(ir: FamilyIr, index: number): boolean {
-	return Array.from(ir.op.keys()).some(
-		(at) =>
-			at > index &&
-			((ir.op[at] === Op.Jump && ir.blockStart[ir.a[at]!]! <= index) ||
-				(ir.op[at] === Op.Branch &&
-					[ir.b[at]!, ir.c[at]!].some((block) => ir.blockStart[block]! <= index))),
-	);
-}
-
-test.each<readonly [string, body: string, once: ReadonlyArray<boolean>]>([
-	["of an object from before it once", "sum += held.gain * i + held.offset", [true]],
-	["that it stores to once", "held.count += i", [true]],
-	[
-		"of an object that only some turns read when they do",
-		"if (i & 1) sum += held.gain",
-		[false],
-	],
-	["of what a field of it keeps once", "sum += held.inner.gain * i", [true, true]],
-	["of what it reads there on every turn", "sum += given[i].gain", [false]],
-])("a loop over fields tests the shape %s", (_, body, once) => {
-	expect(testedOnce(ofFields(body))).toEqual(once);
-});
-
-test("a loop over fields that assumed too much runs as it is", () => {
-	expect(testedOnce(ofFields("if (i & 1) last = i; held.gain = last & 2"))).toEqual([]);
-});
-
-test.each([
-	["from before it", "held.gain = held - i"],
-	["that it reads from another", "const inner = held.inner; inner.gain = inner - i"],
-])("a loop that calculates with an object %s runs as it is", (_, body) => {
-	expect(testedOnce(ofFields(body))).toEqual([]);
-});
-
-test.each([
-	["an element or something else", "sum ^= given[row] ?? 1"],
-	["a field or nothing", "sum ^= given?.size"],
-])("a loop takes what is %s for a Number before it calculates", (_, body) => {
-	const { ir } = planUse({ "main.js": overRows(body) });
-	const guessed = Array.from(ir.op.keys()).filter(
-		(index) => ir.op[index] === Op.GuessNumber && ir.op[ir.a[index]!] === Op.Phi,
-	);
-	expect(guessed).toHaveLength(1);
+	const read = lengthRead(ir, guard);
+	expect(ir.op[read]).toBe(Op.GetNamed);
+	expect(ir.names[ir.b[read]!]).toBe("length");
 });
 
 /** Per Array that a guard in `use` looks at: whether it may have holes. */

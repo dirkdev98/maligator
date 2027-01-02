@@ -5138,7 +5138,7 @@ function encode<Relocation>(
 		if (op === Op.IsView) {
 			const from = readBoxed(a, T0);
 			const reads = b >= 0 && (ir.c[index]! & ViewTest.length) !== 0;
-			const state = reads ? sites.state.get(lengthRead(ir, a)) : undefined;
+			const state = reads ? sites.state.get(lengthRead(ir, index)) : undefined;
 			/** Goes to `no` unless the operand is such an array. */
 			const unlessView = (no: Label) => {
 				if (b === DATA_VIEW) {

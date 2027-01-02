@@ -1458,6 +1458,25 @@ export class Assembler {
 		return true;
 	}
 
+	/** The register that the instruction right before stored at `offset` from x<base>, if it did. */
+	justStored(base: Register, offset: number): Register | undefined {
+		const last = this.#size - 1;
+		if (last < this.#open) return undefined;
+		const word = this.#words[last]!;
+		if (((word >>> 5) & 31) !== base) return undefined;
+		// STR <Xt>, [<Xn|SP>, #imm12 * 8]
+		if (word >>> 22 === 0x3e4)
+			return ((word >>> 10) & 0xfff) * 8 === offset ? word & 31 : undefined;
+		// STP <Xt>, <Xt2>, [<Xn|SP>, #imm7 * 8]
+		if (word >>> 22 !== 0x2a4) return undefined;
+		const first = ((word << 10) >> 25) * 8;
+		return first === offset
+			? word & 31
+			: first + 8 === offset
+				? (word >>> 10) & 31
+				: undefined;
+	}
+
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
 		const fixups = this.#fixups;
 		fixups.push(this.#size);

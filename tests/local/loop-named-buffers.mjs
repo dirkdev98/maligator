@@ -1,4 +1,4 @@
-// What `alloc` and `from` with an encoding give is guessed by their names alone.
+// What methods like `alloc`, `digest` and those of `Buffer` give is guessed by their names alone.
 import { Buffer } from "node:buffer";
 
 const makers = {
@@ -86,4 +86,75 @@ try {
 	frozen.encode("abc");
 } catch (error) {
 	console.log(error instanceof TypeError);
+}
+
+class Short extends Uint8Array {
+	get length() {
+		return 2;
+	}
+}
+const ownLength = (length) =>
+	Object.defineProperty(new Uint8Array([5, 6, 7, 8]), "length", { value: length });
+const shrinking = new ArrayBuffer(6, { maxByteLength: 6 });
+const results = {
+	bytes: () => new Uint8Array([1, 2, 3, 250]),
+	units: () => new Uint16Array([300, 2, 65535]),
+	doubles: () => new Float64Array([0.5, -0, NaN]),
+	array: () => [1, , "three"],
+	short: () => new Short([9, 8, 7]),
+	own: () => ownLength(3),
+	pastTheEnd: () => ownLength(6),
+	resizable: () => new Uint8Array(shrinking).fill(4),
+	object: () => ({ length: 2, 0: "zero" }),
+	text: () => "text",
+};
+
+/** Loops over what a closure keeps of each, by its `length`. */
+function keep(make) {
+	const node = { Buffer: { concat: make, from: make }, digest: make, readFileSync: make };
+	const textEncoder = { encode: make };
+	const joined = node.Buffer.concat([1, 2]);
+	const given = node.Buffer.from("text");
+	let current = node.digest();
+	const walk = (values) => {
+		let seen = "";
+		for (let index = 0; index < values.length; index++) seen += `${values[index]} `;
+		return seen;
+	};
+	return [
+		() => {
+			let seen = "";
+			for (let index = 0; index < joined.length; index++) seen += `${joined[index]} `;
+			return seen;
+		},
+		() => {
+			let sum = 0;
+			for (let index = 0; index < given.length; index++) sum += given[index] * 2;
+			return sum;
+		},
+		() => {
+			let sum = 0;
+			for (let index = 0; index < current.length; index++) {
+				sum += Number(current[index]);
+				if (index === 1) current = [10, 20, 30, 40, 50];
+			}
+			return sum;
+		},
+		() => walk(textEncoder.encode("text")),
+		() => walk(node.readFileSync("path")),
+		() => {
+			let seen = "";
+			for (let index = 0; index < joined.length; index++) {
+				seen += `${joined[index]} `;
+				if (index === 1) shrinking.resize(3);
+			}
+			shrinking.resize(6);
+			return seen;
+		},
+	];
+}
+for (const [name, make] of Object.entries(results)) {
+	const loops = keep(make);
+	for (let round = 0; round < 3; round++)
+		console.log(name, loops.map((loop) => loop()).join("| "));
 }
