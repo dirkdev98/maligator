@@ -2866,7 +2866,7 @@ static MalValue mal_builtin_string_root_case_utf16(
     }
     MalString *result;
     u8 *narrow;
-    if (length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+    if (length <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
         result = mal_string_new_latin1_cell(&vm->heap, length);
         narrow = mal_string_inline_latin1(result);
     } else {
@@ -4137,7 +4137,7 @@ static MalValue mal_builtin_string_replace_flat(
     c16 stack[MAL_STRING_CELL_CODE_UNITS];
     MalString *cell = nullptr;
     void *output;
-    if (latin1 && result_length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+    if (latin1 && result_length <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
         cell = mal_string_new_latin1_cell(&vm->heap, result_length);
         output = mal_string_inline_latin1(cell);
     } else if (!latin1 && result_length <= countof(stack)) {

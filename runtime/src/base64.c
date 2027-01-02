@@ -131,7 +131,7 @@ MalString *mal_base64_encode_string(
             &output_length)) {
         return nullptr;
     }
-    if (output_length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+    if (output_length <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
         MalString *output = mal_string_new_latin1_cell(heap, output_length);
         mal_base64_encode(input, input_length, alphabet, padding, (byte *) mal_string_inline_latin1(output));
         return output;

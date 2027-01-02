@@ -361,7 +361,7 @@ static MalString *mal_buffer_string_from_utf16le(MalHeap *heap, const u8 *bytes,
     if (mal_buffer_utf16le_is_latin1(bytes, byte_length)) {
         MalString *cell = nullptr;
         u8 *units;
-        if (length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+        if (length <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
             cell = mal_string_new_latin1_cell(heap, length);
             units = mal_string_inline_latin1(cell);
         } else {

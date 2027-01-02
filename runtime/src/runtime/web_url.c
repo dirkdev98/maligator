@@ -900,7 +900,7 @@ static MalValue usp_serialize(MalVm *vm, MalUrlSearchParamsObject *p) {
             && usp_ascii_encoded_length(p->pairs[i].value, &value);
         exact += name + value + 1;
     }
-    if (ascii && exact <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+    if (ascii && exact <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
         MalString *out = mal_string_new_latin1_cell(&vm->heap, exact);
         // The allocation can collect, so the segments are read again after it.
         u8 *cursor = (u8 *) mal_string_inline_latin1(out);

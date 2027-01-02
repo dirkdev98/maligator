@@ -84,6 +84,22 @@ for (const alphabet of ["base64", "base64url"]) {
 	}
 }
 
+// Around the lengths of encoded text that the runtime stores in different ways.
+const encoded = [];
+const bytes = Buffer.from(Uint8Array.from({ length: 757 }, (_, i) => (i * 97) & 255));
+for (const length of [179, 180, 181, 299, 300, 755, 756, 757]) {
+	const input = bytes.subarray(0, length);
+	for (const alphabet of ["base64", "base64url"]) {
+		const text = input.toBase64({ alphabet, omitPadding: alphabet === "base64url" });
+		encoded.push([
+			input.toString(alphabet),
+			text,
+			Uint8Array.fromBase64(text, { alphabet }).toHex(),
+			text.slice(16, 43),
+		]);
+	}
+}
+
 const streamed = [];
 const data = Buffer.alloc(521, Buffer.from([251, 255, 1, 39, 82]));
 for (const encoding of ["base64", "base64url"]) {
@@ -97,4 +113,4 @@ for (const encoding of ["base64", "base64url"]) {
 	}
 }
 
-console.log(JSON.stringify({ base64, utf8, decoded, typed, streamed }));
+console.log(JSON.stringify({ base64, utf8, decoded, typed, encoded, streamed }));

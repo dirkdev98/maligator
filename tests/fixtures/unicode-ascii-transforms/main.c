@@ -144,7 +144,7 @@ static bool case_storage(MalVm *vm) {
     if (!(condition)) { fprintf(stderr, "case storage failed at line %d\n", __LINE__); goto done; } \
 } while (0)
     // Results longer than a string cell adopt the RAW buffer they were converted into.
-    c16 wide[MAL_STRING_CELL_CODE_UNITS + 9];
+    c16 wide[MAL_STRING_LONG_CELL_CODE_UNITS + 9];
     c16 expected[countof(wide)];
     for (usize i = 0; i < countof(wide); i++) {
         wide[i] = (i & 1) == 0 ? 0xe9 : 0x3c3;
@@ -162,7 +162,7 @@ static bool case_storage(MalVm *vm) {
     for (usize i = 0; i < countof(expected); i++)
         CHECK_STORAGE(mal_string_code_unit_at(converted, i) == expected[i]);
 
-    c16 compact[MAL_STRING_CELL_LATIN1_CODE_UNITS + 1];
+    c16 compact[MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS + 1];
     for (usize i = 0; i < countof(compact); i++) compact[i] = 0x212a;
     roots[2] = mal_value_from_string(mal_string_new_copy(&vm->heap, compact, countof(compact)));
     roots[3] = mal_builtin_string_case_known(vm, mal_value_to_string(roots[2]), false, MAL_UNICODE_LOCALE_ROOT);

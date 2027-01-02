@@ -46,7 +46,7 @@ static void mal_string_init_flat(
 
 /** A fresh flat string whose units fit its own cell, or nullptr when they need a RAW buffer. */
 static MalString *mal_string_new_cell(MalHeap *heap, usize length, bool latin1) {
-    if (length > (latin1 ? MAL_STRING_CELL_LATIN1_CODE_UNITS : MAL_STRING_CELL_CODE_UNITS)) {
+    if (length > (latin1 ? MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS : MAL_STRING_LONG_CELL_CODE_UNITS)) {
         return nullptr;
     }
     // A constant size lets the allocator fold the size class for the common short string.
@@ -1572,7 +1572,7 @@ static inline __attribute__((always_inline)) MalString *mal_string_new_latin1(
         if (owned) gc_free_raw(heap, (void *) units);
         if (result.hit) return result.string;
         string = result.string;
-    } else if (length <= (owned ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_CELL_LATIN1_CODE_UNITS)) {
+    } else if (length <= (owned ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS)) {
         // An adopted buffer past the struct payload is cheaper to keep than to copy.
         string = mal_string_new_cell(heap, length, true);
         mal_string_copy_latin1_units(mal_string_inline_latin1(string), units, length);

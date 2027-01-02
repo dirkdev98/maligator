@@ -93,10 +93,15 @@ static_assert(offsetof(MalString, code_units) == 16, "string payload must follow
 #define MAL_STRING_INLINE_LATIN1_CODE_UNITS ((usize) 16)
 #define MAL_STRING_SHORT_CONCAT_MAX (2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS)
 /**
- * A Latin-1 string copied or assembled up to this length keeps its units in its own
+ * A Latin-1 string copied or written up to this length keeps its units in its own
  * cell, past the struct's payload, so it needs no side buffer or finalizer; one adopting
  * a caller's RAW buffer keeps that buffer. Inline payload readers take the extent from
  * `length`, never from the struct size.
+ */
+#define MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS ((usize) 1008)
+/**
+ * The smaller limit for text that is assembled on the stack before its length is known,
+ * and for concatenation: a string that grows past it goes on as a rope or append buffer.
  */
 #define MAL_STRING_CELL_LATIN1_CODE_UNITS ((usize) 240)
 
@@ -113,7 +118,8 @@ static inline u8 *mal_string_inline_latin1(const MalString *string) {
     return (u8 *) string + offsetof(MalString, inline_latin1_units);
 }
 
-/** The UTF-16 counterpart of MAL_STRING_CELL_LATIN1_CODE_UNITS. */
+/** The UTF-16 counterparts of both limits. */
+#define MAL_STRING_LONG_CELL_CODE_UNITS ((usize) 504)
 #define MAL_STRING_CELL_CODE_UNITS ((usize) 120)
 
 static inline usize mal_string_inline_utf16_bytes(usize length) {
@@ -218,14 +224,14 @@ MalString *mal_string_new_latin1_copy(MalHeap *heap, const u8 *units, usize leng
  */
 MalString *mal_string_new_inline_latin1(MalHeap *heap, const u8 *units, usize length);
 /**
- * A fresh flat Latin-1 string of at most `MAL_STRING_CELL_LATIN1_CODE_UNITS` units in
+ * A fresh flat Latin-1 string of at most `MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS` units in
  * its own cell, for a caller that writes every unit through mal_string_inline_latin1
  * before it is read or hashed.
  */
 MalString *mal_string_new_latin1_cell(MalHeap *heap, usize length);
 /**
  * The UTF-16 counterpart of mal_string_new_latin1_cell, of at most
- * `MAL_STRING_CELL_CODE_UNITS` units written through mal_string_inline_utf16. Flat
+ * `MAL_STRING_LONG_CELL_CODE_UNITS` units written through mal_string_inline_utf16. Flat
  * strings stay compact, so the caller's units must include one above Latin-1.
  */
 MalString *mal_string_new_utf16_cell(MalHeap *heap, usize length);

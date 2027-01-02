@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "array_object.h"
+#include "base64.h"
 #include "builtin_json.h"
 #include "builtin_regexp.h"
 #include "builtin_string.h"
@@ -25,9 +26,19 @@ extern const MalRuntimeImage mal_runtime_image;
         } \
     } while (0)
 
+static bool encoded_bytes_need_no_raw_buffer(MalVm *vm) {
+    const byte input[MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS / 4 * 3] = {0};
+    const usize raw_before = mal_heap_usage(&vm->heap).raw_owned_bytes;
+    MalString *encoded = mal_base64_encode_string(
+        &vm->heap, input, countof(input), MAL_BASE64_ALPHABET_STANDARD, true);
+    CHECK(encoded != nullptr && encoded->length == MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS);
+    CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == raw_before);
+    return true;
+}
+
 static bool physical_encodings_have_equal_content(MalVm *vm) {
-    c16 units[256];
-    for (usize i = 0; i < countof(units); i++) units[i] = (c16) i;
+    c16 units[MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS + 1];
+    for (usize i = 0; i < countof(units); i++) units[i] = (u8) i;
     usize raw_before = mal_heap_usage(&vm->heap).raw_owned_bytes;
     MalString *compact = mal_string_new_copy(&vm->heap, units, countof(units));
     CHECK(compact->latin1 && compact->storage == MAL_STRING_STORAGE_OWNED);
@@ -39,7 +50,7 @@ static bool physical_encodings_have_equal_content(MalVm *vm) {
     u64 expected_hash = mal_string_hash_code_units(units, countof(units));
     CHECK(mal_string_hash(compact) == expected_hash && mal_string_hash(wide) == expected_hash);
     CHECK(compact->latin1 && compact->hash_valid && wide->hash_valid);
-    for (usize i = 0; i < countof(units); i++) CHECK(mal_string_code_unit_at(compact, i) == i);
+    for (usize i = 0; i < countof(units); i++) CHECK(mal_string_code_unit_at(compact, i) == units[i]);
 
     const u8 inline_units[] = {0, 0x7f, 0x80, 0xff, 'a', 'b', 'c', 'd'};
     MalString *inline_compact = mal_string_new_latin1_copy(&vm->heap, inline_units, countof(inline_units));
@@ -83,13 +94,13 @@ static bool ordinal_order_uses_first_unequal_code_unit(MalVm *vm) {
 
 /** A fresh flat copy keeps units up to its encoding's cell limit in its own cell. */
 static MalStringStorage flat_copy_storage(usize length, bool latin1) {
-    return length <= (latin1 ? MAL_STRING_CELL_LATIN1_CODE_UNITS : MAL_STRING_CELL_CODE_UNITS)
+    return length <= (latin1 ? MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS : MAL_STRING_LONG_CELL_CODE_UNITS)
         ? MAL_STRING_STORAGE_INLINE : MAL_STRING_STORAGE_OWNED;
 }
 
 static bool inline_capacity_and_eight_unit_cache(MalVm *vm) {
-    u8 latin1[MAL_STRING_CELL_LATIN1_CODE_UNITS + 1];
-    c16 utf16[MAL_STRING_CELL_CODE_UNITS + 1];
+    u8 latin1[MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS + 1];
+    c16 utf16[MAL_STRING_LONG_CELL_CODE_UNITS + 1];
     c16 narrow_utf16[8];
     for (usize i = 0; i < countof(latin1); i++) latin1[i] = (u8) (0x80 + i);
     for (usize i = 0; i < countof(utf16); i++) utf16[i] = (c16) (0x100 + i);
@@ -114,13 +125,13 @@ static bool inline_capacity_and_eight_unit_cache(MalVm *vm) {
     CHECK(mal_string_new_latin1_owned(&vm->heap, owned, 8) == cached);
 
     // Latin-1 units past the struct payload stay in a larger cell up to the cell limit.
-    usize cell_units = MAL_STRING_CELL_LATIN1_CODE_UNITS;
+    usize cell_units = MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS;
     compact = mal_string_new_latin1_copy(&vm->heap, latin1, cell_units);
     CHECK(compact->storage == MAL_STRING_STORAGE_INLINE && compact->latin1);
     CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == raw_before);
     for (usize i = 0; i < cell_units; i++) CHECK(mal_string_code_unit_at(compact, i) == latin1[i]);
 
-    usize wide_cell_units = MAL_STRING_CELL_CODE_UNITS;
+    usize wide_cell_units = MAL_STRING_LONG_CELL_CODE_UNITS;
     wide = mal_string_new_copy(&vm->heap, utf16, wide_cell_units);
     CHECK(wide->storage == MAL_STRING_STORAGE_INLINE && !wide->latin1);
     CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == raw_before);
@@ -951,7 +962,8 @@ int main(void) {
     mal_gc_test_precise_stack_roots = true;
     MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
     mal_vm_init(vm, &mal_runtime_image);
-    bool passed = physical_encodings_have_equal_content(vm)
+    bool passed = encoded_bytes_need_no_raw_buffer(vm)
+        && physical_encodings_have_equal_content(vm)
         && ordinal_order_uses_first_unequal_code_unit(vm)
         && inline_capacity_and_eight_unit_cache(vm)
         && tiny_cache_collisions_preserve_content(vm)

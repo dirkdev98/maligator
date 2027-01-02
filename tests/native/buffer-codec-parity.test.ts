@@ -10,6 +10,7 @@ interface CodecResults {
 	utf8: Array<boolean>;
 	decoded: Array<string>;
 	typed: Array<string>;
+	encoded: Array<Array<string>>;
 	streamed: Array<Array<string>>;
 }
 
@@ -49,6 +50,10 @@ it("matches Node's UTF-8 decoding of short Buffer windows", () => {
 
 it("matches Node's Uint8Array Base64 alphabet and final-chunk rules", () => {
 	expect(actual.typed).toEqual(expected.typed);
+});
+
+it("matches Node's Base64 round trips and slices for text of each storage", () => {
+	expect(actual.encoded).toEqual(expected.encoded);
 });
 
 it("matches Node's StringDecoder Base64 output at each chunk boundary", () => {

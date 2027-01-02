@@ -2552,7 +2552,7 @@ static __attribute__((noinline)) MalString *mal_json_try_flat_root(
     MalJsonFlatMember members[MAL_JSON_FLAT_RECORD_MEMBERS];
     u64 bytes;
     if (mal_json_classify_flat_members(object, plan, members, &bytes) != plan->count ||
-        bytes > MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+        bytes > MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) return nullptr;
     MalString *result = mal_string_new_latin1_cell(&vm->heap, (usize) bytes);
     mal_json_write_flat_record(mal_string_inline_latin1(result), plan,
         &plan->escaped_keys.buffer, members, nullptr, nullptr, 0, 0);

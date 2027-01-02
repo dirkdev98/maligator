@@ -2712,7 +2712,7 @@ static MalString *mal_builtin_array_join_write(
     usize separator_length = mal_string_length(separator);
     MalString *cell = nullptr;
     void *units;
-    if (latin1 && result_length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+    if (latin1 && result_length <= MAL_STRING_LONG_CELL_LATIN1_CODE_UNITS) {
         cell = mal_string_new_latin1_cell(&vm->heap, result_length);
         units = mal_string_inline_latin1(cell);
     } else {
