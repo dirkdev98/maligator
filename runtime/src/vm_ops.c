@@ -5975,9 +5975,8 @@ static MalValue mal_vm_op_load_property_ic_impl(
 
 /*
  * Dictionary receivers addressed by varying string keys defeat per-site caches.
- * A STRING probe of the own table answers data hits without atomizing the query.
- * A miss is conclusive with a null prototype and no numeric rows. Otherwise
- * the general lookup may find an inherited property or normalize an index key.
+ * Probe a short decimal spelling as an index, since ordinary dictionaries
+ * normalize those keys at insertion. A name can be queried without atomizing it.
  */
 static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValue key_value) {
     if (!mal_value_is_string(key_value) ||
@@ -5992,9 +5991,13 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
 static __attribute__((noinline)) bool mal_vm_dictionary_read_string(
     const MalObject *object, MalValue key_value, MalValue *out, const MalTable *table
 ) {
-    if (table->string_keys) {
-        MalPropertyRead read = mal_property_read(
-            table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
+    u32 index;
+    const MalString *string = mal_value_to_string(key_value);
+    const bool indexed = table->index_keys && !table->process_environment &&
+        !string->array_index_impossible && mal_vm_string_try_short_index(string, &index);
+    if (indexed || table->string_keys) {
+        const MalKey key = indexed ? mal_key_index(index) : (MalKey) {.kind = MAL_KEY_STRING, .value = key_value};
+        MalPropertyRead read = mal_property_read(table, key);
         if (read.kind == MAL_PROPERTY_READ_DATA) {
             MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
             *out = read.value;
@@ -6002,7 +6005,7 @@ static __attribute__((noinline)) bool mal_vm_dictionary_read_string(
         }
         if (read.kind != MAL_PROPERTY_READ_MISSING) return false;
     }
-    if (table->index_keys || mal_object_prototype(object) != nullptr) return false;
+    if ((!indexed && table->index_keys) || mal_object_prototype(object) != nullptr) return false;
     *out = MAL_VALUE_UNDEFINED;
     return true;
 }

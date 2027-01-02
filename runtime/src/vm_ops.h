@@ -146,6 +146,21 @@ static inline bool mal_vm_try_capture_exact_collection_method(
     return true;
 }
 
+/** An inline decimal property key can be read without opening a string segment. */
+static inline bool mal_vm_string_try_short_index(const MalString *text, u32 *index) {
+    if (text->storage != MAL_STRING_STORAGE_INLINE || !text->latin1 || text->length - 1 > 7) return false;
+    const u8 *units = mal_string_inline_latin1(text);
+    if (units[0] == '0' && text->length > 1) return false;
+    u32 value = 0;
+    for (u32 at = 0; at < text->length; at++) {
+        const u32 digit = (u32) units[at] - '0';
+        if (digit > 9) return false;
+        value = value * 10 + digit;
+    }
+    *index = value;
+    return true;
+}
+
 /**
  * Normalize a value into a property key, converting canonical numeric strings
  * to index keys and non-key values through ToString.

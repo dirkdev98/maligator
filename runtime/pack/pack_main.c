@@ -3561,26 +3561,6 @@ static MalValue mal_poc_get_symbol_element(
     return mal_poc_get_in_runtime(vm, object, nullptr, site);
 }
 
-/**
- * The number that a short text spells the way that it is printed. The handler of a proxy gets
- * every index as text, and reads the element of its array by that.
- */
-static inline bool mal_poc_spelled_index(MalValue key, u32 *index) {
-    if (!mal_value_is_string(key)) return false;
-    const MalString *text = mal_value_to_string(key);
-    if (text->storage != MAL_STRING_STORAGE_INLINE || !text->latin1 || text->length - 1 > 7) return false;
-    const u8 *units = mal_string_inline_latin1(text);
-    if (units[0] == '0' && text->length > 1) return false;
-    u32 value = 0;
-    for (u32 at = 0; at < text->length; at++) {
-        const u32 digit = (u32) units[at] - '0';
-        if (digit > 9) return false;
-        value = value * 10 + digit;
-    }
-    *index = value;
-    return true;
-}
-
 /* Calls the getter that the shared stub names. It finds the row again, since a tail call
  * needs the parameters of its caller. */
 static __attribute__((noinline)) MalValue mal_poc_get_shaped_accessor(
@@ -3603,7 +3583,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
     const MalObject *own = mal_value_to_object(object);
     // Also for an atom, which the text of a single digit is.
     u32 index;
-    if (mal_poc_spelled_index(key, &index)) {
+    if (mal_vm_string_try_short_index(mal_value_to_string(key), &index)) {
         if (mal_vm_object_try_read_number(own, index, &value)) return value;
         return mal_vm_op_load_property(vm, object, mal_key_index(index).value);
     }
@@ -3663,7 +3643,8 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalValue out;
     u32 spelled;
     if (array != nullptr && (mal_vm_array_try_get_value_index(array, key, &out) ||
-        (mal_poc_spelled_index(key, &spelled) && mal_vm_array_try_get_proven_index(array, spelled, &out)))) return out;
+        (mal_value_is_string(key) && mal_vm_string_try_short_index(mal_value_to_string(key), &spelled) &&
+         mal_vm_array_try_get_proven_index(array, spelled, &out)))) return out;
     if (mal_value_is_int32(key)) {
         i32 index = mal_value_to_i32(key);
         if (array != nullptr && index < 0) return mal_poc_get_array_negative(vm, object, key);
@@ -3902,7 +3883,15 @@ static inline void mal_poc_store_element(
     MalVm *vm, MalValue object, MalValue key, MalValue value, bool strict
 ) {
     MalArrayObject *array = mal_vm_as_array(object);
-    if (array != nullptr && mal_vm_array_try_store_value_index(array, key, value)) return;
+    if (array != nullptr) {
+        u32 index;
+        if (mal_vm_int32_index(key, &index) ||
+            (mal_value_is_string(key) && mal_vm_string_try_short_index(mal_value_to_string(key), &index))) {
+            if (mal_vm_array_try_store_index(array, index, value)) return;
+        } else if (mal_vm_array_try_store_number_key(array, key, value)) {
+            return;
+        }
+    }
     if ((mal_value_is_string(key) || mal_value_is_symbol(key)) &&
         mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) {
         mal_vm_op_store_property_named(vm, object, key, value, strict);
