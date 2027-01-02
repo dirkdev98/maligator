@@ -81,9 +81,13 @@ const BIRTHS = [
 	FamilyFlag.arrays,
 	FamilyFlag.objects,
 	FamilyFlag.allocations,
+	FamilyFlag.typeofs,
 ] as const;
 
-/** Whether an operation only allocates something that nobody has seen yet. */
+/**
+ * Whether an operation only allocates something that nobody has seen yet, or gives the text of a
+ * `typeof`, which a message in a last branch often is the only one to use.
+ */
 function isBirth(ir: FamilyIr, index: number): boolean {
 	switch (ir.op[index]) {
 		case Op.Captures:
@@ -91,6 +95,7 @@ function isBirth(ir: FamilyIr, index: number): boolean {
 		case Op.Rest:
 		case Op.Array:
 		case Op.Object:
+		case Op.TypeOf:
 			return true;
 		case Op.Runtime:
 			return ir.a[index] === NEW_CONTEXT;

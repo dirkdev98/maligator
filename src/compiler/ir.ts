@@ -935,11 +935,12 @@ export const FamilyFlag = {
 	layouts: 40,
 	/** `Cell` and `Layout`. */
 	addresses: 41,
+	typeofs: 42,
 } as const;
 
 export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
 
-const CENSUS_SIZE = FamilyFlag.addresses + 1;
+const CENSUS_SIZE = FamilyFlag.typeofs + 1;
 
 interface FamilyFacts {
 	/** Per `FamilyFlag`: how many there are. One column, as most families are small and stay. */
@@ -2764,6 +2765,7 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.constantReads, [Op.ConstantRead]],
 		[FamilyFlag.functionValues, [Op.FunctionValue]],
 		[FamilyFlag.strictEquality, [Op.StrictEq, Op.StrictNe]],
+		[FamilyFlag.typeofs, [Op.TypeOf]],
 		[FamilyFlag.layouts, [Op.Layout]],
 		[FamilyFlag.addresses, [Op.Cell, Op.Layout]],
 	];

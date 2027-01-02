@@ -19,7 +19,7 @@ function pathsOf(source: string) {
 	return countPaths(ir, {
 		calls: (index) => op(index) === Op.CallValue || isGuardedCall(op(index)),
 		births: (index) =>
-			[Op.Captures, Op.Closure, Op.Rest, Op.Array, Op.Object].some(
+			[Op.Captures, Op.Closure, Op.Rest, Op.Array, Op.Object, Op.TypeOf].some(
 				(birth) => birth === op(index),
 			) ||
 			(op(index) === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "newContext"),
@@ -49,6 +49,10 @@ describe("a way through a function that calls nothing makes nothing", () => {
 		[
 			"past a literal with a method over what is private",
 			"export function use(a, flag, observe) { let n = 0; const p = { next() { return n += a } }; if (flag) observe(p); return a }",
+		],
+		[
+			"past the text of a typeof that only a message in the last branch uses",
+			"export function use(a, flag, observe) { const type = typeof a; if (type === 'string') return 1; if (type === 'number') return 2; observe('no ' + type) }",
 		],
 		[
 			"in a round of a loop that has no use for its closure",
