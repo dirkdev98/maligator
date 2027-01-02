@@ -99,6 +99,43 @@ for (let index = 0; index < 48; index++) {
 check("global dictionary writes", globalThis.dictionaryGlobal47 === 94);
 
 let passed = 0;
+// The rows of consecutive number keys are found by their position until another key comes.
+for (const [name, first, step] of [
+	["ascending", 7, 1],
+	["descending", 30, -1],
+	["ascending up to the largest index", 4294967294 - 20, 1],
+]) {
+	const numbered = {};
+	const expected = new Map();
+	const put = (key, value) => {
+		numbered[key] = value;
+		expected.set(String(key), value);
+	};
+	const remove = (key) => {
+		delete numbered[key];
+		expected.delete(String(key));
+	};
+	const same = (target) => {
+		for (let row = -2; row < 32; row++) {
+			const key = first + step * row;
+			if (target[key] !== expected.get(String(key))) return false;
+			if (key in target !== expected.has(String(key))) return false;
+		}
+		const order = [...expected.keys()].sort((left, right) => left - right);
+		return Object.keys(target).join() === order.join();
+	};
+	for (let row = 0; row < 21; row++) put(first + step * row, "row" + row);
+	check(`${name} number keys`, same(numbered) && numbered[String(first)] === "row0");
+	for (const row of [0, 9, 20]) remove(first + step * row);
+	check(`${name} number keys after deletes`, same(numbered) && same({ ...numbered }));
+	put(first + step * 9, "again");
+	check(`${name} number keys after one comes back`, same(numbered));
+	for (let row = 0; row < 18; row++) remove(first + step * row);
+	put(first + step * 25, "apart");
+	put(first + step * 3, "last");
+	check(`${name} number keys after most are gone`, same(numbered));
+}
+
 for (const [name, ok] of results) {
 	if (ok) passed++;
 	else console.log("FAIL: " + name);

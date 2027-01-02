@@ -76,20 +76,24 @@ static inline MalKey mal_table_decode_key(u64 key) {
         .value = value};
 }
 
-static bool mal_table_key_equals(const MalTableEntry *entry, u64 key, bool hashed) {
-    MAL_PERF_COUNT(key_equals_calls);
-    u64 candidate = entry->key & MAL_TABLE_IDENTITY_MASK;
-    if (candidate == key) {
-        return true;
-    }
-    if ((candidate & MAL_TABLE_KIND_MASK) != MAL_TABLE_STRING ||
-        (key & MAL_TABLE_KIND_MASK) != MAL_TABLE_STRING) return false;
-    MalString *left = mal_value_to_string(mal_table_key_value(candidate));
-    MalString *right = mal_value_to_string(mal_table_key_value(key));
-    // Indexed queries and every insertion have cached content hashes; tiny probes need none.
+static __attribute__((noinline, minsize)) bool mal_table_string_equal(
+    u64 candidate, u64 key, bool hashed
+) {
+    const MalString *left = (const MalString *) (uptr) (candidate & MAKS_PTR);
+    const MalString *right = (const MalString *) (uptr) (key & MAKS_PTR);
+    // Indexed queries have cached content hashes; linear probes need none.
     if (hashed && left->hash != right->hash) return false;
     MAL_PERF_COUNT(key_string_fallbacks);
     return mal_string_equals(left, right);
+}
+
+static bool mal_table_key_equals(const MalTableEntry *entry, u64 key, bool hashed) {
+    MAL_PERF_COUNT(key_equals_calls);
+    u64 candidate = entry->key & MAL_TABLE_IDENTITY_MASK;
+    if (candidate == key) return true;
+    return (candidate & MAL_TABLE_KIND_MASK) == MAL_TABLE_STRING &&
+        (key & MAL_TABLE_KIND_MASK) == MAL_TABLE_STRING &&
+        mal_table_string_equal(candidate, key, hashed);
 }
 
 static_assert(sizeof(MalTable) <= 64, "MalTable outgrew its descriptor allocation class");
@@ -108,17 +112,30 @@ static inline u64 mal_table_hash_fingerprint(u64 hash) {
     return ((hash >> 51) & UINT64_C(0x3f)) << MAL_TABLE_HASH_SHIFT;
 }
 
+// A table can stay slotless beyond the linear limit only while its rows
+// represent successive numeric keys. A tombstone keeps its numeric bits.
+static inline u32 mal_table_find_small_entry(const MalTable *table, u64 key, u64 *probes) {
+    u32 count = table->entry_count;
+    const MalTableEntry *entries = table->entries;
+    if (count > MAL_TABLE_SMALL_MIN_CAPACITY) {
+        u32 first = (u32) entries[0].key;
+        u32 index = (u32) key;
+        u32 row = index < first ? first - index : index - first;
+        *probes = 1;
+        return row < count && (entries[row].key & MAL_TABLE_IDENTITY_MASK) == key ? row : count;
+    }
+    for (u32 row = 0; row < count; row++) {
+        (*probes)++;
+        if (mal_table_row_live(&entries[row]) && mal_table_key_equals(&entries[row], key, false)) return row;
+    }
+    return count;
+}
+
 static u32 mal_table_find_slot(const MalTable *table, u64 key, u64 hash) {
     u32 result = table->entry_count;
     u64 probes = 0;
     if (table->slot_capacity == 0) {
-        for (u32 i = 0; i < table->entry_count; i++) {
-            probes++;
-            if (mal_table_row_live(&table->entries[i]) && mal_table_key_equals(&table->entries[i], key, false)) {
-                result = i;
-                break;
-            }
-        }
+        result = mal_table_find_small_entry(table, key, &probes);
     } else {
         u8 *controls = mal_hash_controls(table->slots, table->slot_capacity);
         MalHashProbe probe = mal_hash_probe(hash, table->slot_capacity);
@@ -165,13 +182,8 @@ static i32 mal_table_lookup_entry(const MalTable *table, u64 key, u64 hash) {
     i32 result = MAL_TABLE_EMPTY;
     u64 probes = 0;
     if (table->slot_capacity == 0) {
-        for (u32 i = 0; i < table->entry_count; i++) {
-            probes++;
-            if (mal_table_row_live(&table->entries[i]) && mal_table_key_equals(&table->entries[i], key, false)) {
-                result = (i32) i;
-                break;
-            }
-        }
+        u32 row = mal_table_find_small_entry(table, key, &probes);
+        if (row != table->entry_count) result = (i32) row;
     } else {
         const u8 *controls = mal_hash_controls(table->slots, table->slot_capacity);
         MalHashProbe probe = mal_hash_probe(hash, table->slot_capacity);
@@ -214,14 +226,17 @@ static i32 mal_table_slot_entry(const MalTable *table, u32 slot) {
         ? table->slots[slot] : MAL_TABLE_EMPTY;
 }
 
-static void mal_table_allocate_storage(MalTable *table) {
-    if (table->entry_capacity != 0) return;
+static MAL_RARELY_RUN void mal_table_allocate_initial_rows(MalTable *table) {
     u32 capacity = MAL_TABLE_SMALL_MIN_CAPACITY;
     table->entries = mal_heap_alloc_raw_profiled(
         mal_gc_current_heap(), capacity * sizeof(*table->entries),
         MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
     table->entry_capacity = capacity;
     MAL_PERF_COUNT(table.storage_allocations);
+}
+
+static inline void mal_table_allocate_storage(MalTable *table) {
+    if (table->entry_capacity == 0) mal_table_allocate_initial_rows(table);
 }
 
 static void mal_table_fill_slots(MalTable *table, i32 *slots, u32 capacity) {
@@ -252,14 +267,33 @@ static void mal_table_rehash(MalTable *table, u32 capacity) {
     table->slot_capacity = capacity;
 }
 
-static bool mal_table_grow_slots_if_needed(MalTable *table, bool reuses_deleted) {
-    if (table->slot_capacity == 0 && table->entry_count < MAL_TABLE_SMALL_MIN_CAPACITY) return false;
-    if (table->slot_capacity != 0 &&
-        mal_hash_index_fits((usize) table->size + table->deleted_slots + 1 - reuses_deleted, table->slot_capacity)) {
+static bool mal_table_try_keep_slotless(const MalTable *table, u64 key) {
+    if ((key & MAL_TABLE_KIND_MASK) != MAL_TABLE_INDEX) return false;
+    const MalTableEntry *entries = table->entries;
+    u32 first = (u32) entries[0].key;
+    u32 count = table->entry_count;
+    bool descending = (u32) entries[1].key < first;
+    if ((descending ? first - count : first + count) != (u32) key) return false;
+    if (count > MAL_TABLE_SMALL_MIN_CAPACITY) return true;
+    for (u32 row = 0; row < MAL_TABLE_SMALL_MIN_CAPACITY; row++) {
+        u32 index = descending ? first - row : first + row;
+        // The array-index domain excludes UINT32_MAX, so a wrapping range fails here.
+        if ((entries[row].key & MAL_TABLE_IDENTITY_MASK) != (MAL_TABLE_INDEX | index)) return false;
+    }
+    return true;
+}
+
+static bool mal_table_grow_slots_if_needed(MalTable *table, bool reuses_deleted, u64 key) {
+    if (table->slot_capacity == 0) {
+        if (table->entry_count < MAL_TABLE_SMALL_MIN_CAPACITY || mal_table_try_keep_slotless(table, key))
+            return false;
+    } else if (mal_hash_index_fits(
+        (usize) table->size + table->deleted_slots + 1 - reuses_deleted, table->slot_capacity
+    )) {
         return false;
     }
     u32 capacity = table->slot_capacity == 0 ? MAL_HASH_GROUP_WIDTH : table->slot_capacity;
-    if (!mal_hash_index_fits((usize) table->size + 1, capacity)) {
+    while (!mal_hash_index_fits((usize) table->size + 1, capacity)) {
         if (capacity > (u32) INT32_MAX / 2) abort();
         capacity *= 2;
         MAL_PERF_COUNT(table.slot_growths);
@@ -271,9 +305,7 @@ static bool mal_table_grow_slots_if_needed(MalTable *table, bool reuses_deleted)
 static void mal_table_compact_for_size(MalTable *table, u32 reserve);
 
 /** A normal growth preserves row handles. Compaction also invalidates the slot probe. */
-static bool mal_table_prepare_append(MalTable *table) {
-    if (table->entry_count < table->entry_capacity) return false;
-
+static MAL_RARELY_RUN bool mal_table_grow_rows(MalTable *table) {
     // At growth pressure, a half-dead table can reuse the space rather than
     // retaining every old insertion in its enumeration and tracing order.
     if (table->iterator_pins == 0 && table->tombstone_count >= MAL_HASH_GROUP_WIDTH &&
@@ -291,6 +323,10 @@ static bool mal_table_prepare_append(MalTable *table) {
         sizeof(MalTableEntry) * table->entry_capacity,
         MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
     return false;
+}
+
+static inline bool mal_table_prepare_append(MalTable *table) {
+    return table->entry_count == table->entry_capacity && mal_table_grow_rows(table);
 }
 
 // The owning object's finalizer releases the descriptor and all RAW side allocations.
@@ -554,8 +590,8 @@ static void *mal_table_append_row(
 void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 flags) {
     mal_table_allocate_storage(table);
     mal_table_prepare_append(table);
-    mal_table_grow_slots_if_needed(table, false);
     u64 encoded = mal_table_encode_key(key);
+    mal_table_grow_slots_if_needed(table, false, encoded);
     u64 hash = mal_table_key_hash(encoded);
     u32 slot = table->slot_capacity == 0 ? 0 : mal_hash_index_empty_slot(table->slots, table->slot_capacity, hash);
     mal_table_append_row(table, key, encoded, hash, slot, flags, value);
@@ -584,12 +620,13 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
     mal_table_allocate_storage(table);
     u64 hash = table->slot_capacity == 0 ? 0 : mal_table_key_hash(encoded);
     u32 index = mal_table_find_slot(table, encoded, hash);
-    if (mal_table_slot_entry(table, index) != MAL_TABLE_EMPTY) {
+    i32 found = mal_table_slot_entry(table, index);
+    if (found != MAL_TABLE_EMPTY) {
         if (stats != nullptr) {
             stats->upsert_hits++;
         }
         if (inserted != nullptr) *inserted = false;
-        return mal_table_handle((u32) mal_table_slot_entry(table, index));
+        return mal_table_handle((u32) found);
     }
 
     if (mal_table_prepare_append(table)) {
@@ -598,7 +635,7 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
     }
     bool reuses_deleted = table->slot_capacity != 0 &&
         mal_hash_controls(table->slots, table->slot_capacity)[index] == MAL_HASH_DELETED;
-    if (mal_table_grow_slots_if_needed(table, reuses_deleted)) {
+    if (mal_table_grow_slots_if_needed(table, reuses_deleted, encoded)) {
         hash = mal_table_key_hash(encoded);
         index = mal_table_find_slot(table, encoded, hash);
     } else if (table->slot_capacity == 0) {
@@ -984,7 +1021,9 @@ static bool mal_table_next_small_index(
 
 bool mal_table_next_index(MalTable *table, u32 *cursor, u32 after, MalKey *key, void **entry) {
     if (table == nullptr || !table->index_keys) return false;
-    if (table->slot_capacity == 0) return mal_table_next_small_index(table, after, key, entry);
+    if (table->entry_count <= MAL_TABLE_SMALL_MIN_CAPACITY && table->slot_capacity == 0) {
+        return mal_table_next_small_index(table, after, key, entry);
+    }
     const MalTableIndexOrder *order = table->index_order != nullptr
         ? table->index_order : mal_table_index_order(table);
     if (order == nullptr) return false;
