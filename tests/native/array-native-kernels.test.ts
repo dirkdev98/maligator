@@ -19,6 +19,7 @@ describe("Array native kernels", () => {
 				name: `array-native-kernels-${compiled ? "compiled" : "interpreted"}`,
 				compiled,
 				mainFile: HOST_MAIN,
+				nativeStackRoots: "precise",
 			});
 			assertResultPass(runToStdout(binary));
 			assertResultPass(runToStdout(binary, { env: STRESS_ENV }));

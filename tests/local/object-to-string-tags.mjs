@@ -9,6 +9,23 @@ function receivers() {
 		}
 	}
 	class Plain {}
+	class TaggedMap extends Map {
+		get [Symbol.toStringTag]() {
+			getterCalls.push("TaggedMap");
+			return "TaggedMap";
+		}
+	}
+	class PlainDate extends Date {}
+	const onPrototype = (value, prototype) => Object.setPrototypeOf(value, prototype);
+	const withTag = (value, tag) =>
+		Object.defineProperty(value, Symbol.toStringTag, { value: tag });
+	const dateWithGetter = Object.defineProperty(new Date(0), Symbol.toStringTag, {
+		get() {
+			getterCalls.push("date");
+			return "OwnDate";
+		},
+	});
+	const mapWithFields = Object.assign(new Map(), { a: 1, b: 2 });
 	const arrayWithTag = [1, 2];
 	Object.defineProperty(arrayWithTag, Symbol.toStringTag, { value: "OwnArray" });
 	const reparentedArray = Object.setPrototypeOf([1], Object.prototype);
@@ -68,6 +85,24 @@ function receivers() {
 		["date", new Date(0)],
 		["regexp", /x/],
 		["map", new Map()],
+		["map with fields", mapWithFields],
+		["set", new Set()],
+		["weak map", new WeakMap()],
+		["array buffer", new ArrayBuffer(4)],
+		["typed array", new Uint8Array(2)],
+		["set iterator", new Set().values()],
+		["date subclass", new PlainDate(0)],
+		["map subclass with a getter", new TaggedMap()],
+		["date own tag", withTag(new Date(0), "OwnDate")],
+		["date own non-string tag", withTag(new Date(0), 5)],
+		["date own getter tag", dateWithGetter],
+		["date without prototype", onPrototype(new Date(0), null)],
+		["regexp without prototype", onPrototype(/x/, null)],
+		["map without prototype", onPrototype(new Map(), null)],
+		["map on Object.prototype", onPrototype(new Map(), Object.prototype)],
+		["regexp on Map.prototype", onPrototype(/x/, Map.prototype)],
+		["date on a tagged prototype", onPrototype(new Date(0), withTag({}, "Given"))],
+		["set on a proxy", onPrototype(new Set(), new Proxy({}, {}))],
 		["promise", Promise.resolve()],
 		["math", Math],
 		["json", JSON],
@@ -121,7 +156,18 @@ function hot(values, rounds) {
 	return `${length} getters ${getterCalls.splice(0).length} ${[...seen].join(" ")}`;
 }
 
-const hotValues = [{}, [], "s", 1, true, { a: 1 }, { [Symbol.toStringTag]: "Hot" }];
+const hotValues = [
+	{},
+	[],
+	"s",
+	1,
+	true,
+	{ a: 1 },
+	{ [Symbol.toStringTag]: "Hot" },
+	new Date(0),
+	/x/,
+	new Map(),
+];
 report("initial");
 console.log("hot", hot(hotValues, 7000));
 
@@ -138,10 +184,24 @@ if (process.env.MAL_TEST_CASE === "mutate") {
 		},
 		configurable: true,
 	});
+	Object.defineProperty(Date.prototype, Symbol.toStringTag, {
+		value: "PatchedDate",
+		configurable: true,
+	});
+	const mapTag = Object.getOwnPropertyDescriptor(Map.prototype, Symbol.toStringTag);
+	Object.defineProperty(Map.prototype, Symbol.toStringTag, {
+		get() {
+			getterCalls.push("Map.prototype");
+			return "PatchedMap";
+		},
+		configurable: true,
+	});
 	report("patched");
 	console.log("hot patched", hot(hotValues, 7000));
 	delete Object.prototype[Symbol.toStringTag];
 	delete String.prototype[Symbol.toStringTag];
+	delete Date.prototype[Symbol.toStringTag];
+	Object.defineProperty(Map.prototype, Symbol.toStringTag, mapTag);
 	report("restored");
 	console.log("hot restored", hot(hotValues, 7000));
 }

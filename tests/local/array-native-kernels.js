@@ -13,8 +13,13 @@ function throws(error, fn) {
 	}
 }
 
+// A call with few arguments passes them in registers and a longer one in a list.
 function concatenate(receiver, ...items) {
-	return Reflect.apply(Array.prototype.concat, receiver, items);
+	const concat = Array.prototype.concat;
+	if (items.length === 0) return concat.call(receiver);
+	if (items.length === 1) return concat.call(receiver, items[0]);
+	if (items.length === 2) return concat.call(receiver, items[0], items[1]);
+	return Reflect.apply(concat, receiver, items);
 }
 
 function checkConcat() {
@@ -137,6 +142,11 @@ function checkConcat() {
 		}
 		check(`concat copies ${segments * dense.length} dense elements`, complete);
 	}
+	const pair = concatenate(dense, dense, 5);
+	check(
+		"concat copies two arguments in order",
+		pair.length === 9 && pair[0] === shared && pair[4] === shared && pair[8] === 5,
+	);
 	const named = [shared];
 	named.label = "cedar";
 	named[Symbol("unrelated")] = true;

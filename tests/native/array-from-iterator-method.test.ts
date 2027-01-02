@@ -26,6 +26,7 @@ describe("builtin @@iterator lookups", () => {
 			name: "array-from-iterator-method",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			nativeStackRoots: "precise",
 		}));
 		expected = nodeReferenceOutput([fixture]);
 	}, 600_000);

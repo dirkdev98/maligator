@@ -27,6 +27,7 @@ describe("Array join", () => {
 			mainFile: HOST_MAIN,
 			production: true,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			nativeStackRoots: "precise",
 			outDir,
 		}));
 	}, 600_000);

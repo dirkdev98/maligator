@@ -2935,7 +2935,8 @@ static MalValue mal_builtin_object_to_string_known(
         // These receivers keep every symbol-keyed own property in ordinary storage.
         if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT) &&
             !mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT) &&
-            !mal_value_is_heap_type(value, MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT)) {
+            !mal_value_is_heap_type(value, MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) &&
+            !(mal_value_is_object(value) && mal_object_is_builtin_storage(mal_value_heap_type(value)))) {
             return MAL_VALUE_EMPTY;
         }
         MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG);
@@ -3083,10 +3084,21 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
     return mal_value_is_empty(common) ? mal_builtin_object_to_string_full(vm, this_value) : common;
 }
 
+/** The same for an object with internal state, or empty. Such an object is no Array and can't be called. */
+static __attribute__((noinline)) MalValue mal_builtin_object_to_string_stateful(MalVm *vm, MalValue value) {
+    if (!mal_value_is_object(value)) return MAL_VALUE_EMPTY;
+    const MalHeapType type = mal_value_heap_type(value);
+    if (!mal_object_is_builtin_storage(type)) return MAL_VALUE_EMPTY;
+    return mal_builtin_object_to_string_known(vm, value, type == MAL_HEAP_DATE_OBJECT ? "[object Date]" :
+        type == MAL_HEAP_REGEXP_OBJECT ? "[object RegExp]" : "[object Object]");
+}
+
 static MAL_COMPILED_CALL MalValue mal_object_direct_to_string(MAL_NATIVE_DIRECT_PARAMETERS) {
-    MalValue common = mal_builtin_object_to_string_common(vm, receiver);
-    if (mal_value_is_empty(common)) MAL_NATIVE_DECLINE();
-    return common;
+    MalValue known = mal_builtin_object_to_string_common(vm, receiver);
+    if (!mal_value_is_empty(known)) return known;
+    known = mal_builtin_object_to_string_stateful(vm, receiver);
+    if (mal_value_is_empty(known)) MAL_NATIVE_DECLINE();
+    MAL_COMPILED_RETURN(vm, known);
 }
 
 static MalValue mal_builtin_object_get_own_property_symbols(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

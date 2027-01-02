@@ -898,6 +898,12 @@ static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, f64 length)
     return true;
 }
 
+static bool mal_builtin_array_iterates_set_unseen(MalVm *vm, MalValue source) {
+    return mal_value_is_set_object(source) && mal_vm_collection_iteration_intact(vm) &&
+        mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]) &&
+        mal_vm_has_deferred_intrinsic_prototype(vm, mal_value_to_object(source), MAL_INTRINSIC_SET_PROTOTYPE);
+}
+
 // Once the ordinary Set iteration protocol is established, no code can observe
 // the skipped iterator or change the order of its members while we copy them.
 static __attribute__((noinline)) MalArrayObject *mal_builtin_array_copy_set_members(
@@ -993,10 +999,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         if (copy != nullptr) return mal_value_from_array_object(copy);
     }
 
-    if (plain_mode && mal_value_is_undefined(map_fn) && mal_value_is_set_object(source) &&
-        mal_vm_collection_iteration_intact(vm) &&
-        mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]) &&
-        mal_vm_has_deferred_intrinsic_prototype(vm, mal_value_to_object(source), MAL_INTRINSIC_SET_PROTOTYPE)) {
+    if (plain_mode && mal_value_is_undefined(map_fn) && mal_builtin_array_iterates_set_unseen(vm, source)) {
         MalArrayObject *copy = mal_builtin_array_copy_set_members(vm, mal_value_to_set_object(source));
         if (copy != nullptr) return mal_value_from_array_object(copy);
     }
@@ -2549,7 +2552,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_builtin_array_c
  * dense own values, and primitives append unchanged. Validate every source before
  * allocating so no observable read is reordered across a getter or species call.
  */
-static bool mal_builtin_array_concat_dense(
+static __attribute__((noinline)) bool mal_builtin_array_concat_dense(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue *out
 ) {
     if (!mal_vm_watched_methods_intact(vm) || !mal_vm_array_elements_intact(vm)) {
@@ -2793,7 +2796,7 @@ static MalString *mal_builtin_array_join_write(
  * get a cell, which looks at each of them once. Null when the text is long or empty, or when a
  * part is neither compact text nor an int32: nothing has seen the attempt then.
  */
-static MalString *mal_builtin_array_try_join_short(
+static __attribute__((noinline)) MalString *mal_builtin_array_try_join_short(
     MalVm *vm, const MalArrayObject *array, const MalString *separator
 ) {
     const usize limit = MAL_STRING_CELL_LATIN1_CODE_UNITS;
@@ -5373,6 +5376,34 @@ static MAL_COMPILED_CALL MalValue mal_builtin_array_slice_direct_entry(MAL_NATIV
     return result;
 }
 
+static MAL_COMPILED_CALL MalValue mal_builtin_array_concat_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~0) MAL_NATIVE_DECLINE();
+    MalValue sources[] = {first, second};
+    MalValue result;
+    if (!mal_builtin_array_concat_dense(vm, receiver, sources, ~count, &result)) MAL_NATIVE_DECLINE();
+    return result;
+}
+
+static MAL_COMPILED_CALL MalValue mal_builtin_array_join_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    const MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    // Within another join, this one could be of the same Array, whose text is empty then.
+    if (count > ~0 || array == nullptr || vm->array_join_frames != nullptr ||
+        (count != ~0 && !mal_value_is_string(first))) MAL_NATIVE_DECLINE();
+    const MalString *separator = count == ~0
+        ? mal_intrinsic_static_ascii(vm, ",") : mal_value_to_string(first);
+    MalString *text = mal_builtin_array_try_join_short(vm, array, separator);
+    if (text == nullptr) MAL_NATIVE_DECLINE();
+    return mal_value_from_string(text);
+}
+
+static MAL_COMPILED_CALL MalValue mal_builtin_array_from_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || receiver != vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] ||
+        !mal_builtin_array_iterates_set_unseen(vm, first)) MAL_NATIVE_DECLINE();
+    MalArrayObject *copy = mal_builtin_array_copy_set_members(vm, mal_value_to_set_object(first));
+    if (copy == nullptr) MAL_NATIVE_DECLINE();
+    return mal_value_from_array_object(copy);
+}
+
 static MAL_COMPILED_CALL MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     if (count != ~1 || array == nullptr) MAL_NATIVE_DECLINE();
@@ -5421,7 +5452,7 @@ static MAL_COMPILED_CALL MalValue mal_builtin_array_constructor_direct_entry(MAL
     X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array, \
         mal_array_direct_is_array) \
     X(array_constructor_of, "of", 0, mal_builtin_array_of) \
-    X(array_constructor_from, "from", 1, mal_builtin_array_from) \
+    X(array_constructor_from, "from", 1, mal_builtin_array_from, mal_builtin_array_from_direct_entry) \
     X(array_constructor_fromAsync, "fromAsync", 1, mal_builtin_array_from_async)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_constructor, MAL_ARRAY_CONSTRUCTOR_MEMBERS)
 #undef MAL_ARRAY_CONSTRUCTOR_MEMBERS
@@ -5447,8 +5478,8 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_iteration, MAL_ARRAY_ITERATION_MEMBERS)
     X(array_methods_shift, "shift", 0, mal_builtin_array_shift, mal_builtin_array_shift_direct_entry) \
     X(array_methods_unshift, "unshift", 1, mal_builtin_array_unshift, mal_builtin_array_unshift_direct_entry) \
     X(array_methods_slice, "slice", 2, mal_builtin_array_slice, mal_builtin_array_slice_direct_entry) \
-    X(array_methods_concat, "concat", 1, mal_builtin_array_concat) \
-    X(array_methods_join, "join", 1, mal_builtin_array_join) \
+    X(array_methods_concat, "concat", 1, mal_builtin_array_concat, mal_builtin_array_concat_direct_entry) \
+    X(array_methods_join, "join", 1, mal_builtin_array_join, mal_builtin_array_join_direct_entry) \
     X(array_methods_reverse, "reverse", 0, mal_builtin_array_reverse) \
     X(array_methods_fill, "fill", 1, mal_builtin_array_fill) \
     X(array_methods_at, "at", 1, mal_builtin_array_at, mal_builtin_array_at_direct_entry) \

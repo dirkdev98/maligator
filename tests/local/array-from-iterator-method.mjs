@@ -17,6 +17,33 @@ console.log("steady", steady);
 console.log("spread", [...Set.prototype.values.call(pair)].join());
 console.log("Iterator.from", Iterator.from(entries.keys()).toArray().join());
 
+// A Set without a mapper is copied without its iterator, until something could tell.
+const members = new Set(["a", , "b", 3]);
+members.delete("a");
+members.add("a");
+class Collected {}
+class Doubled extends Set {
+	*[Symbol.iterator]() {
+		for (const member of super.values()) yield member + member;
+	}
+}
+const shadowed = new Set([1, 2]);
+shadowed[Symbol.iterator] = () => ["own"].values();
+console.log(
+	"set",
+	JSON.stringify([
+		Array.from(members),
+		Array.from(members, undefined),
+		Array.from(members, (member, index) => [member, index]),
+		Array.from(new Set()),
+		Array.from(new Doubled([1, 2])),
+		Array.from(shadowed),
+		Array.from(Object.setPrototypeOf(new Set([1]), null)),
+		Array.from.call(Collected, members),
+	]),
+	Array.from.call(Collected, members) instanceof Collected,
+);
+
 const ownGetter = pair.values();
 let ownReads = 0;
 Object.defineProperty(ownGetter, Symbol.iterator, {
@@ -76,3 +103,13 @@ console.log("shadowed", Array.from(pair.keys()).join(), methodCalls);
 delete setIteratorPrototype[Symbol.iterator];
 iteratorPrototype[Symbol.iterator] = selfIterator;
 console.log("restored", Array.from(pair.keys()).join(), methodCalls);
+
+const setNext = setIteratorPrototype.next;
+setIteratorPrototype.next = function () {
+	methodCalls++;
+	return setNext.call(this);
+};
+console.log("replaced next", Array.from(pair).join(), methodCalls);
+setIteratorPrototype.next = setNext;
+Set.prototype[Symbol.iterator] = () => ["replaced"].values();
+console.log("replaced Set iterator", Array.from(pair).join(), methodCalls);

@@ -28,6 +28,7 @@ it("tags common and exotic receivers like Node, also after a watched prototype g
 				name: `object-to-string-tags-${primordials}`,
 				outDir,
 				config: resolveBuildConfig({ engine: { primordials } }),
+				nativeStackRoots: "precise",
 			});
 			for (const binary of [interpreted, compiled]) {
 				expect(runToStdout(binary, { env })).toBe(expected);

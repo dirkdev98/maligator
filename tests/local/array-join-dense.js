@@ -51,5 +51,16 @@ for (const list of [
 	} catch (error) {
 		observed.push(error.name);
 	}
+for (const list of Object.values(lists)) observed.push(list.join());
+// A text inside a join of the same Array is empty, and one of another Array isn't.
+const reentered = ["a", "b"];
+const other = ["c", 4];
+reentered.push({
+	toString() {
+		reentered.length = 2;
+		return `<${reentered.join()}${reentered.join("-")}${other.join("-")}>`;
+	},
+});
+observed.push(reentered.join(), reentered.join());
 observed.push(Array.prototype.join.call({ length: 3, 0: "p", 2: 4 }, "+"));
 console.log(JSON.stringify([observed, converted]));
