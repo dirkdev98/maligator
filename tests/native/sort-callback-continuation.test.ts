@@ -25,6 +25,7 @@ describe("sort callbacks over String, BigInt and mixed elements", () => {
 				name: `sort-continuation-${primordials}`,
 				outDir,
 				mainFile: HOST_MAIN,
+				nativeStackRoots: "precise",
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),

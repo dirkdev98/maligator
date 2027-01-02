@@ -3643,7 +3643,8 @@ static bool mal_builtin_array_sort_pair_order(
 /**
  * Stable merge sort over a value buffer: binary insertion within blocks, then
  * bottom-up merges that skip already ordered halves. Returns false when the comparator threw;
- * the buffer contents are unspecified in that case.
+ * the buffer contents are unspecified in that case. The caller roots the
+ * values and any default keys while comparison can enter JavaScript.
  */
 static bool mal_builtin_array_sort_values(
     MalVm *vm,
@@ -3656,14 +3657,17 @@ static bool mal_builtin_array_sort_values(
         return true;
     }
 
-    MalValue *scratch = malloc(sizeof(MalValue) * count);
+    MalValue local_scratch[MAL_SORT_LINEAR_INSERTION_BLOCK];
+    MalValue local_key_scratch[MAL_SORT_LINEAR_INSERTION_BLOCK];
+    bool small = count <= countof(local_scratch);
+    MalValue *scratch = small ? local_scratch : malloc(sizeof(MalValue) * count);
     if (scratch == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return false;
     }
     MalValue *key_scratch = default_keys == nullptr
         ? nullptr
-        : malloc(sizeof(MalValue) * count);
+        : small ? local_key_scratch : malloc(sizeof(MalValue) * count);
     if (default_keys != nullptr && key_scratch == nullptr) {
         free(scratch);
         mal_vm_throw_allocation_error(vm);
@@ -3675,13 +3679,9 @@ static bool mal_builtin_array_sort_values(
             key_scratch[index] = mal_value_new_undefined();
         }
     }
-    MalRootSpan values_span, scratch_span, keys_span, key_scratch_span;
-    mal_gc_root(&values_span, values, (i32) count);
+    MalRootSpan scratch_span, key_scratch_span;
     mal_gc_root(&scratch_span, scratch, (i32) count);
-    if (default_keys != nullptr) {
-        mal_gc_root(&keys_span, default_keys, (i32) count);
-        mal_gc_root(&key_scratch_span, key_scratch, (i32) count);
-    }
+    if (key_scratch != nullptr) mal_gc_root(&key_scratch_span, key_scratch, (i32) count);
     bool ok = true;
     bool keyed = default_keys != nullptr;
     MalPreparedCallback callback;
@@ -3844,14 +3844,12 @@ static bool mal_builtin_array_sort_values(
 
     if (prepared != nullptr) mal_vm_release_callback(prepared);
 
-    if (default_keys != nullptr) {
-        mal_gc_unroot(&key_scratch_span);
-        mal_gc_unroot(&keys_span);
-    }
+    if (key_scratch != nullptr) mal_gc_unroot(&key_scratch_span);
     mal_gc_unroot(&scratch_span);
-    mal_gc_unroot(&values_span);
-    free(key_scratch);
-    free(scratch);
+    if (!small) {
+        free(key_scratch);
+        free(scratch);
+    }
     return ok;
 }
 
@@ -3880,14 +3878,17 @@ typedef struct MalBuiltinArraySorted {
  * SortIndexedProperties: defined values sorted first, with the undefined values
  * counted so callers can re-append them. `skip_holes` leaves missing elements out of
  * that count; without it they are read like any other and count as undefined.
+ * A short result is in `local_values`, so those have to outlive it; the caller frees any other.
  * On failure the buffer is already freed and a throw completion is pending.
  */
 static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
-    MalVm *vm, MalValue this_value, u32 length, MalValue comparator, bool skip_holes
+    MalVm *vm, MalValue this_value, u32 length, MalValue comparator, bool skip_holes,
+    MalValue local_values[MAL_SORT_LINEAR_INSERTION_BLOCK]
 ) {
     const MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
     u32 count = dense == nullptr ? length : dense->dense_count;
-    MalBuiltinArraySorted sorted = {.values = malloc(sizeof(MalValue) * (count > 0 ? count : 1))};
+    MalBuiltinArraySorted sorted = {.values = count <= MAL_SORT_LINEAR_INSERTION_BLOCK
+        ? local_values : malloc(sizeof(MalValue) * count)};
     if (sorted.values == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return sorted;
@@ -3927,7 +3928,8 @@ static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
             if (vm->completion.kind == MAL_COMPLETION_THROW) {
                 mal_gc_native_rooted_end(vm);
                 mal_gc_unroot(&values_span);
-                free(sorted.values);
+                if (sorted.values != local_values) free(sorted.values);
+                sorted.values = nullptr;
                 return sorted;
             }
             if (!present) continue;
@@ -3944,6 +3946,7 @@ static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
     // default sort containing only non-Symbol primitives, compute those keys
     // once instead of allocating/coercing again for every merge comparison.
     MalValue *default_keys = nullptr;
+    MalValue local_keys[MAL_SORT_LINEAR_INSERTION_BLOCK];
     MalRootSpan default_keys_span;
     bool primitive_default = mal_value_is_undefined(comparator) &&
         sorted.defined_count >= 2;
@@ -3954,12 +3957,13 @@ static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
         }
     }
     if (primitive_default) {
-        default_keys = malloc(sizeof(MalValue) * sorted.defined_count);
+        default_keys = sorted.defined_count <= countof(local_keys)
+            ? local_keys : malloc(sizeof(MalValue) * sorted.defined_count);
         if (default_keys == nullptr) {
             mal_vm_throw_allocation_error(vm);
             mal_gc_native_rooted_end(vm);
             mal_gc_unroot(&values_span);
-            free(sorted.values);
+            if (sorted.values != local_values) free(sorted.values);
             sorted.values = nullptr;
             return sorted;
         }
@@ -3979,12 +3983,12 @@ static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
         vm, sorted.values, sorted.defined_count, comparator, default_keys);
     if (default_keys != nullptr) {
         mal_gc_unroot(&default_keys_span);
-        free(default_keys);
+        if (default_keys != local_keys) free(default_keys);
     }
     if (!sort_ok) {
         mal_gc_native_rooted_end(vm);
         mal_gc_unroot(&values_span);
-        free(sorted.values);
+        if (sorted.values != local_values) free(sorted.values);
         sorted.values = nullptr;
         return sorted;
     }
@@ -4014,7 +4018,9 @@ MalValue mal_builtin_array_sort(MalVm *vm, MalValue this_value, const MalValue *
     if (!mal_builtin_array_this_length(vm, this_value, &length)) {
         goto done;
     }
-    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator, true);
+    MalValue local_values[MAL_SORT_LINEAR_INSERTION_BLOCK];
+    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(
+        vm, this_value, length, comparator, true, local_values);
     if (!sorted.ok) {
         goto done;
     }
@@ -4066,7 +4072,7 @@ MalValue mal_builtin_array_sort(MalVm *vm, MalValue this_value, const MalValue *
 sorted_done:
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&sorted_span);
-    free(sorted.values);
+    if (sorted.values != local_values) free(sorted.values);
 done:
     mal_gc_unroot(&this_span);
     return ret;
@@ -4092,7 +4098,9 @@ MalValue mal_builtin_array_to_sorted(MalVm *vm, MalValue this_value, const MalVa
         goto done;
     }
     u32 length = (u32) wide_length;
-    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator, false);
+    MalValue local_values[MAL_SORT_LINEAR_INSERTION_BLOCK];
+    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(
+        vm, this_value, length, comparator, false, local_values);
     if (!sorted.ok) {
         goto done;
     }
@@ -4123,7 +4131,7 @@ MalValue mal_builtin_array_to_sorted(MalVm *vm, MalValue this_value, const MalVa
 sorted_done:
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&sorted_span);
-    free(sorted.values);
+    if (sorted.values != local_values) free(sorted.values);
 done:
     mal_gc_unroot(&this_span);
     return ret;

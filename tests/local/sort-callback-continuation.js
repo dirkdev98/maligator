@@ -112,6 +112,16 @@ Object.defineProperty(wrongFamily, "sort", {
 rows.push("wrong-family", sortValues(wrongFamily).join(","), wrongFamily.join(","));
 
 if (!typed) {
+	for (const length of [4, 17]) {
+		const input = Array.from({ length }, (_, index) => ({ score: length - index }));
+		const sorted = input.toSorted((left, right) => {
+			input.length = 0;
+			gc?.();
+			return left.score - right.score;
+		});
+		rows.push("removed source", input.length, sorted.map(({ score }) => score).join(","));
+	}
+
 	const sparse = new Array(128);
 	sparse[7] = { score: 9 };
 	sparse[29] = { score: 4 };
