@@ -4197,7 +4197,8 @@ static MalValue mal_builtin_string_replace_range_known(
     };
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 4);
-    StrBuf out = {0};
+    MalTextScratch scratch;
+    StrBuf out = mal_text_buffer_in(&vm->heap, &scratch);
     MalValue result = mal_value_new_undefined();
     MalBuiltinStringSearch match_cursor;
     bool match_cursor_active = false;
@@ -4288,12 +4289,6 @@ static MalValue mal_builtin_string_replace_range_known(
         }
     }
 
-    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
-    if (functional) {
-        out = (MalTextBuffer) {
-            .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
-        };
-    }
     nominated = functional && (vm->exact_script_call == nullptr ||
         vm->exact_script_call->callee != roots[2]) &&
         mal_vm_prepare_builtin_callback(vm, roots[2], &runtime_callback);

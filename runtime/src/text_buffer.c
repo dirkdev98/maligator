@@ -88,6 +88,10 @@ MalTextBufferStatus mal_text_buffer_reserve_utf16(MalTextBuffer *buffer, usize e
 
 MalTextBufferStatus mal_text_buffer_hint_capacity(MalTextBuffer *buffer, usize extra) {
     if (buffer->status != MAL_TEXT_BUFFER_OK) return buffer->status;
+    if (buffer->borrowed && buffer->length == 0 && extra > buffer->capacity) {
+        // Growing out of the scratch now would fix the encoding before any text is there.
+        *buffer = (MalTextBuffer) {.heap = buffer->heap, .utf16 = buffer->utf16};
+    }
     if (buffer->data != nullptr) return mal_text_buffer_reserve(buffer, extra);
     usize required;
     if (!mal_checked_size_add(

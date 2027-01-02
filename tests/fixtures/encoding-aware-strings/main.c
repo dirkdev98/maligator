@@ -759,6 +759,37 @@ static bool regexp_subjects_stay_compact(MalVm *vm) {
     return true;
 }
 
+static bool short_results_own_no_buffer(MalVm *vm) {
+    MalValue roots[4];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    u8 units[MAL_STRING_CELL_LATIN1_CODE_UNITS - 1] = {0};
+    memset(units, 'a', sizeof(units) - 1);
+    units[7] = 'b';
+    roots[0] = latin1_value(vm, (const char *) units);
+
+    MalCompletion result = call_named(vm, vm->intrinsics[MAL_INTRINSIC_JSON], "stringify", &roots[0], 1);
+    CHECK(result.kind == MAL_COMPLETION_NORMAL && mal_value_is_string(result.value));
+    roots[3] = result.value;
+    CHECK(mal_value_to_string(roots[3])->length == MAL_STRING_CELL_LATIN1_CODE_UNITS);
+    CHECK(mal_value_to_string(roots[3])->storage == MAL_STRING_STORAGE_INLINE);
+
+    roots[1] = latin1_regexp(vm, "(a)b", "g");
+    const MalValue replacers[] = {
+        latin1_value(vm, "$1-$1"), vm->intrinsics[MAL_INTRINSIC_STRING_CONSTRUCTOR],
+    };
+    for (usize i = 0; i < countof(replacers); i++) {
+        roots[2] = replacers[i];
+        result = call_named(vm, roots[0], "replace", &roots[1], 2);
+        CHECK(result.kind == MAL_COMPLETION_NORMAL && mal_value_is_string(result.value));
+        roots[3] = result.value;
+        CHECK(mal_value_to_string(roots[3])->storage == MAL_STRING_STORAGE_INLINE);
+    }
+    mal_gc_unroot(&span);
+    return true;
+}
+
 static bool string_is_utf16_units(const MalString *string, const c16 *expected, usize length) {
     if (string->length != length) return false;
     for (usize i = 0; i < length; i++) {
@@ -939,6 +970,7 @@ int main(void) {
         && sliding_slices_release_previous_windows(vm, 4097, true)
         && compact_parse_lookup_build_serialize(vm)
         && regexp_subjects_stay_compact(vm)
+        && short_results_own_no_buffer(vm)
         && latin1_case_and_normalization_stay_compact(vm)
         && uri_coding_keeps_compact_storage(vm)
         && dense_joins_write_compact_results(vm);

@@ -2671,10 +2671,10 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
         vm->exact_script_call = &runtime_callback;
     }
     MalValue empty_key = mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
-    MalJsonBuilder builder = {.vm = vm, .buffer = {.heap = &vm->heap}};
-    // Size the first allocation from the root's members, about 16 units each, so a
-    // small record is written once instead of regrown from 16 units three times. The
-    // floor covers a small nested response such as {"body":{...}}, whose root has one.
+    MalTextScratch scratch;
+    MalJsonBuilder builder = {.vm = vm, .buffer = mal_text_buffer_in(&vm->heap, &scratch)};
+    // Size the first allocation of a larger text from the root's members, about 16 units
+    // each, so that it grows less often.
     if (mal_value_is_heap_type(value, MAL_HEAP_OBJECT) ||
         mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT)) {
         const MalObject *object = mal_value_to_object(value);
@@ -2682,7 +2682,7 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
             ? mal_value_to_array_object(value)->length
             : mal_object_shape(object) != nullptr ? mal_object_shape(object)->inline_count : 0;
         mal_text_buffer_hint_capacity(
-            &builder.buffer, members < 4 ? 64 : members < 64 ? members * 16 + 2 : 1024);
+            &builder.buffer, members < 64 ? members * 16 + 2 : 1024);
     }
     MalKey root_key = {.kind = MAL_KEY_STRING, .value = empty_key};
     MalValue holder = mal_value_new_undefined();

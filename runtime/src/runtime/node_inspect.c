@@ -2605,12 +2605,8 @@ MalValue mal_node_util_inspect(
     (void) receiver;
     (void) new_target;
     (void) callee;
-    // Most results are short, so they build in stack storage that finishing copies into
-    // the string cell instead of growing a heap buffer and freeing it after the copy.
-    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
-    MalTextBuffer out = {
-        .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
-    };
+    MalTextScratch scratch;
+    MalTextBuffer out = mal_text_buffer_in(&vm->heap, &scratch);
     UtilCtx ctx;
     util_ctx_init(&ctx, vm, &out);
     if (argc > 1) {

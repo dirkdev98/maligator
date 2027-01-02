@@ -25,6 +25,21 @@ typedef struct MalTextBuffer {
     bool borrowed;
 } MalTextBuffer;
 
+/**
+ * Stack storage to start a text in that is mostly short. A text that never leaves it goes
+ * straight into the cell of its string, so growing allocates nothing and the string owns
+ * no buffer that a collection has to free.
+ */
+typedef struct MalTextScratch {
+    c16 units[MAL_STRING_CELL_LATIN1_CODE_UNITS];
+} MalTextScratch;
+
+static inline MalTextBuffer mal_text_buffer_in(MalHeap *heap, MalTextScratch *scratch) {
+    return (MalTextBuffer) {
+        .heap = heap, .data = scratch->units, .capacity = countof(scratch->units), .borrowed = true,
+    };
+}
+
 /** Reserve code units in the current encoding without changing length. */
 MalTextBufferStatus mal_text_buffer_reserve(MalTextBuffer *buffer, usize extra);
 

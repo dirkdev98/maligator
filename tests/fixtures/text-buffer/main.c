@@ -195,6 +195,41 @@ static bool initial_capacity_waits_for_content_encoding(MalVm *vm) {
     return true;
 }
 
+static bool text_allocates_only_once_it_outgrows_its_scratch(MalVm *vm) {
+    MalHeap *heap = &vm->heap;
+    usize owned = mal_heap_usage(heap).raw_owned_bytes;
+    for (usize width = 1; width <= 2; width++) {
+        MalTextScratch scratch;
+        MalTextBuffer buffer = mal_text_buffer_in(heap, &scratch);
+        usize limit = countof(scratch.units);
+        for (usize i = 0; i < limit; i++) {
+            c16 unit = (c16) (i == limit / 2 && width == 2 ? 0x2603 : i & 0xff);
+            CHECK(mal_text_buffer_push(&buffer, unit) == MAL_TEXT_BUFFER_OK);
+        }
+        CHECK(mal_heap_usage(heap).raw_owned_bytes == owned);
+        CHECK(mal_text_buffer_push(&buffer, 'z') == MAL_TEXT_BUFFER_OK);
+        CHECK(mal_heap_usage(heap).raw_owned_bytes > owned);
+        CHECK(buffer.utf16 == (width == 2) && buffer.length == limit + 1);
+        for (usize i = 0; i < limit; i++) {
+            c16 unit = (c16) (i == limit / 2 && width == 2 ? 0x2603 : i & 0xff);
+            CHECK(mal_text_buffer_code_unit_at(&buffer, i) == unit);
+        }
+        CHECK(mal_text_buffer_code_unit_at(&buffer, limit) == 'z');
+        mal_text_buffer_dispose(&buffer);
+        CHECK(mal_heap_usage(heap).raw_owned_bytes == owned);
+    }
+
+    // A text known to be longer still waits for its first units before it allocates.
+    MalTextScratch scratch;
+    MalTextBuffer buffer = mal_text_buffer_in(heap, &scratch);
+    CHECK(mal_text_buffer_hint_capacity(&buffer, 1024) == MAL_TEXT_BUFFER_OK);
+    usize charged = heap->bytes_allocated;
+    CHECK(mal_text_buffer_push(&buffer, 0x2603) == MAL_TEXT_BUFFER_OK);
+    CHECK(heap->bytes_allocated == charged + mal_heap_allocation_charge(1024 * sizeof(c16)));
+    mal_text_buffer_dispose(&buffer);
+    return true;
+}
+
 static bool finish_transfers_storage_and_survives_collection(MalVm *vm) {
     for (usize width = 1; width <= 2; width++) {
         MalTextBuffer buffer = {.heap = &vm->heap};
@@ -325,6 +360,7 @@ int main(void) {
         && appends_rope_ranges_without_materialization(vm)
         && numeric_emission_preserves_spelling_without_heap_temporaries(vm)
         && initial_capacity_waits_for_content_encoding(vm)
+        && text_allocates_only_once_it_outgrows_its_scratch(vm)
         && finish_transfers_storage_and_survives_collection(vm)
         && failures_preserve_owner_and_pressure(vm)
         && finish_bounds_retained_storage_and_tolerates_trim_failure(vm);

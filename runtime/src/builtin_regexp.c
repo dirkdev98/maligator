@@ -2900,11 +2900,8 @@ static bool regexp_template_has_dollar(MalString *replacement) {
     return false;
 }
 
-// With a string template, a canonical instance observes only lastIndex and the
-// legacy statics, so the collected matches stay offset pairs instead of the
-// result Arrays the generic algorithm materializes and reads back.
-// A short Latin-1 result is assembled on the stack and copied once, instead of growing
-// a raw-allocated buffer that the finished string then adopts or copies.
+// A short Latin-1 result without a template needs one bounds check per match, where each
+// append to a text buffer makes its own.
 static bool regexp_replace_literal_small(
     MalVm *vm, MalString *s, MalString *replacement, const RegexpMatches *matches, MalValue *out
 ) {
@@ -2934,11 +2931,15 @@ static bool regexp_replace_literal_small(
     return true;
 }
 
+// With a string template, a canonical instance observes only lastIndex and the
+// legacy statics, so the collected matches stay offset pairs instead of the
+// result Arrays the generic algorithm materializes and reads back.
 static __attribute__((noinline)) MalValue regexp_replace_matches(
     MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement, const RegexpMatches *matches
 ) {
     bool literal = !regexp_template_has_dollar(replacement);
-    RegexpBuilder accumulated = {0};
+    MalTextScratch scratch;
+    RegexpBuilder accumulated = mal_text_buffer_in(&vm->heap, &scratch);
     MalValue ret = mal_value_new_undefined();
     if (literal && regexp_replace_literal_small(vm, s, replacement, matches, &ret)) goto done;
     mal_text_buffer_hint_capacity(&accumulated, mal_string_length(s));
@@ -3059,9 +3060,8 @@ static MalValue regexp_canonical_replace_function(
         regexp_throw_string_length(vm);
         return mal_value_new_undefined();
     }
-    // Room for most results, which takes no allocation.
-    c16 units[128];
-    RegexpBuilder accumulated = {.heap = &vm->heap, .data = units, .capacity = countof(units), .borrowed = true};
+    MalTextScratch scratch;
+    RegexpBuilder accumulated = mal_text_buffer_in(&vm->heap, &scratch);
     mal_text_buffer_hint_capacity(&accumulated, mal_string_length(s));
     MalValue ret = mal_value_new_undefined();
     MalValue roots[3] = {mal_value_from_string(s), replacer, mal_value_new_undefined()};
@@ -3214,7 +3214,8 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
     MalValue *results = nullptr;
     usize results_len = 0;
     usize results_cap = 0;
-    RegexpBuilder accumulated = {0};
+    MalTextScratch scratch;
+    RegexpBuilder accumulated = mal_text_buffer_in(&vm->heap, &scratch);
     MalValue *captures = nullptr;
     MalValue ret = mal_value_new_undefined();
     MalExactScriptCall runtime_callback;
