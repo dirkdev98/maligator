@@ -32,7 +32,7 @@ mod words;
 use words::Words;
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 21;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 22;
 
 const EXEC_FAST: u32 = 1 << 0;
 const EXEC_LATIN1: u32 = 1 << 1;
@@ -209,8 +209,6 @@ struct CompiledPattern {
     refs: u32,
     built: Rc<BuiltPattern>,
     sticky: bool,
-    /// Whether `first_bytes` holds all that can be told.
-    told: bool,
     wide_scratch: WideScratch,
     accounted_scratch_bytes: usize,
     widened: Option<Widened>,
@@ -224,11 +222,15 @@ const SCRATCH_LIMIT: usize = 32 * 1024;
 /// What a handle starts with, as `MalRegExpFirstBytes` in `mal_regexp.h`: callers look at it to
 /// do without the call when a text surely has no match.
 #[repr(C)]
-#[derive(Default)]
 struct FirstBytes {
+    search: SearchBytes,
     place: u8,
     set: [u64; 4],
 }
+
+/// The signature of `mal_regexp_exec_fast_latin1`.
+type SearchBytes =
+    unsafe extern "C" fn(*mut core::ffi::c_void, *const u8, usize, usize, *mut i32) -> i32;
 
 const STARTS_FIRST: u8 = 1;
 const STARTS_ANYWHERE: u8 = 2;
@@ -237,11 +239,14 @@ impl CompiledPattern {
     fn fresh(built: Rc<BuiltPattern>, sticky: bool) -> Self {
         let slots = (2 * (built.groups + 1)).max(FAST_CAPTURE_SLOTS);
         let mut pattern = Self {
-            first_bytes: FirstBytes::default(),
+            first_bytes: FirstBytes {
+                search: exec_first_bytes,
+                place: 0,
+                set: [0; 4],
+            },
             refs: 1,
             built,
             sticky,
-            told: false,
             wide_scratch: WideScratch::default(),
             accounted_scratch_bytes: 0,
             widened: None,
@@ -253,21 +258,24 @@ impl CompiledPattern {
     }
 
     fn tell_first_bytes(&mut self) {
-        self.told = self.built.bytes.get().is_some();
+        let Some(bytes) = self.built.bytes.get() else {
+            return;
+        };
+        self.first_bytes.search = mal_regexp_exec_fast_latin1;
         let Some(starts) = self.built.starts() else {
             return;
         };
         let place = if starts.anchored || self.sticky {
+            if let Some(Bytes::Units(_)) = bytes {
+                self.first_bytes.search = exec_bytes_at;
+            }
             STARTS_FIRST
         } else if !starts.at_end {
             STARTS_ANYWHERE
         } else {
             return;
         };
-        self.first_bytes = FirstBytes {
-            place,
-            set: starts.set,
-        };
+        (self.first_bytes.place, self.first_bytes.set) = (place, starts.set);
     }
 }
 
@@ -722,23 +730,45 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
             .search(subj, start, cp.sticky, slots)
             .unwrap_or(EXEC_NO_FAST_PLAN),
         Some(_) => exec_bytes(&cp.built, cp.sticky, subj, start, slots),
-        None => exec_first_bytes(cp, subj, start, slots),
+        None => unsafe { exec_first_bytes(handle, subject, subject_len, start, caps_out) },
     }
 }
 
-/// The first search of a byte text, which makes the matcher for those. Apart, so that the
-/// searches after it need no frame for this.
+/// The first search of a byte text through a handle, which makes the matcher for those unless
+/// another handle did. Apart, so that the searches after it need no frame for this.
 #[cold]
 #[inline(never)]
-fn exec_first_bytes(
-    cp: &mut CompiledPattern,
-    subject: &[u8],
+unsafe extern "C" fn exec_first_bytes(
+    handle: *mut core::ffi::c_void,
+    subject: *const u8,
+    subject_len: usize,
     start: usize,
-    slots: &mut [i32; FAST_CAPTURE_SLOTS],
+    caps_out: *mut i32,
 ) -> i32 {
-    let groups = exec_bytes(&cp.built, cp.sticky, subject, start, slots);
+    let cp = unsafe { &mut *handle.cast::<CompiledPattern>() };
+    let subj = unsafe { nullable_slice(subject, subject_len) };
+    let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
+    cp.last_groups = 0;
+    let groups = exec_bytes(&cp.built, cp.sticky, subj, start, slots);
     cp.tell_first_bytes();
     groups
+}
+
+/// The searches after that of a pattern that only matches where they start.
+unsafe extern "C" fn exec_bytes_at(
+    handle: *mut core::ffi::c_void,
+    subject: *const u8,
+    subject_len: usize,
+    start: usize,
+    caps_out: *mut i32,
+) -> i32 {
+    let cp = unsafe { &*handle.cast::<CompiledPattern>() };
+    let Some(Some(Bytes::Units(program))) = cp.built.bytes.get() else {
+        return EXEC_NO_FAST_PLAN;
+    };
+    let subj = unsafe { nullable_slice(subject, subject_len) };
+    let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
+    program.search_at(subj, start, slots)
 }
 
 /// Execute against `subject` (UTF-16) starting at code-unit index `start`.

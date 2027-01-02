@@ -312,4 +312,44 @@ results.lastIndexEffects = (() => {
 	return steps;
 })();
 
+// A matcher that is used a lot changes to another way to search.
+const wellUsed = (pattern, subject) => {
+	for (let round = 0; round < 1500; round++) {
+		pattern.lastIndex = 0;
+		pattern.test(subject);
+	}
+	return pattern;
+};
+
+results.wellUsedPatternsOfOnePlace = (() => {
+	const long = `${"k".repeat(60)}:x`;
+	const subjects = ["", "abc", "abc,d", "abcd", "12-34", " #x", long];
+	const patterns = [
+		[/^[a-z]+$/, "abc"],
+		[/^[a-z]+,/, "abc,d"],
+		[/^[a-z]+/g, "abc"],
+		[/^(\d+)-(\d+)$/, "12-34"],
+		[/^[^:]*:/, long],
+		[/^\s*(?=#)/, " #x"],
+		[/^$/, ""],
+		[/[a-z]*/y, "abc"],
+		[/\b[a-z]+/y, "abc"],
+		[/(?:ab|a)(c|bcd)/y, "abcd"],
+		[/$/y, "abc"],
+	];
+	return patterns.map(([pattern, usual]) => {
+		wellUsed(pattern, usual);
+		return subjects.map((subject) =>
+			[0, 1, 3, subject.length].map((start) => {
+				pattern.lastIndex = start;
+				const match = describe(pattern.exec(subject));
+				const end = pattern.lastIndex;
+				pattern.lastIndex = start;
+				const tested = pattern.test(subject);
+				return [match, end, tested, pattern.lastIndex, RegExp.lastMatch, RegExp.$1];
+			}),
+		);
+	});
+})();
+
 console.log(JSON.stringify(results));

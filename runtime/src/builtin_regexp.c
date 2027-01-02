@@ -1271,11 +1271,11 @@ static inline __attribute__((always_inline)) int32_t regexp_matcher_exec_in(
     MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, int32_t *caps, int32_t caps_cap
 ) {
     assert(caps_cap >= MAL_REGEXP_FAST_CAPTURE_SLOTS && start <= mal_string_length(s));
-    void *matcher = re->matcher;
+    const MalRegExpFirstBytes *matcher = re->matcher;
     if (__builtin_expect(matcher == nullptr || units == nullptr, 0)) {
         return regexp_matcher_exec_other(vm, re, s, start, caps, caps_cap);
     }
-    int32_t ngroups = mal_regexp_require_engine()->exec_fast_latin1(matcher, units, s->length, start, caps);
+    int32_t ngroups = matcher->search(re->matcher, units, s->length, start, caps);
     if (__builtin_expect(ngroups == MAL_REGEXP_EXEC_NO_FAST_PLAN, 0)) {
         return regexp_matcher_exec_general(vm, re, s, start, caps, caps_cap);
     }

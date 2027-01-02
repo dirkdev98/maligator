@@ -1101,32 +1101,111 @@ const LEFT: i32 = -2;
 const STAYED: i32 = -3;
 const UNSTARTED: i32 = -4;
 
+/// Where a glance left a search: a place in the text and the cell for the unit there, in one
+/// register for the call that goes on with it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Left(u64);
+
+impl Left {
+    /// Nothing of the search is done.
+    pub(super) const START: Self = Self(u64::MAX);
+}
+
+/// What a glance tells about the match at a place.
+pub(super) enum Glance {
+    None,
+    /// It has no captures and ends here.
+    Ends(usize),
+    Left(Left),
+}
+
 impl Automaton {
-    /// The end of the match that starts at `at`, with its captures in `slots`. The caller has
-    /// the frame for it.
+    /// Follows the text from `at` as far as that takes no registers, which is to the end of
+    /// most matches without captures and of most places that have none. So the caller needs a
+    /// frame only for the others.
+    #[inline(always)]
+    pub(super) fn glance(&self, text: &[u8], at: usize) -> Glance {
+        // SAFETY: there is a start for each kind of unit before.
+        let state = unsafe { *self.starts.get_unchecked(0) };
+        if self.looks_back || state == NO_START {
+            return Glance::Left(Left::START);
+        }
+        let mut left = at as isize - text.len() as isize;
+        let cell = self.skip(text, (), &mut left, state.into());
+        let at = text.len().wrapping_add_signed(left);
+        match act_of(cell) {
+            DEAD => Glance::None,
+            ENDS_AT => Glance::Ends(at),
+            ENDS_AFTER => Glance::Ends(at + 1),
+            _ => Glance::Left(Left((at as u64) << 32 | u64::from(cell))),
+        }
+    }
+
+    /// Passes the units from `left` on that only lead from one state to another. Returns the
+    /// cell for the first one with an act, where `left` is then. That counts up to zero at the
+    /// end of the text, which takes an instruction less for each unit than a place does.
+    #[inline(always)]
+    fn skip<U: Unit>(
+        &self,
+        text: &[U],
+        wide: U::Wide<'_>,
+        left: &mut isize,
+        mut state: u32,
+    ) -> Cell {
+        debug_assert!(*left <= 0 && left.unsigned_abs() <= text.len());
+        let cells = self.cells.as_ptr();
+        let end = text.as_ptr_range().end;
+        // SAFETY: a state has a cell for each class, and a cell holds the place of a state.
+        let cell_of =
+            |state: u32, class: u8| unsafe { *cells.add(state as usize + usize::from(class)) };
+        while *left != 0 {
+            // SAFETY: `left` is not further from the end than the start is, and a place is
+            // below `PLACES`.
+            let class = unsafe { *self.classes.get_unchecked((*end.offset(*left)).place(wide)) };
+            state = cell_of(state, class);
+            if (state as i32) < 0 {
+                return state;
+            }
+            *left += 1;
+        }
+        // The first class is that of the end, which no way takes.
+        cell_of(state, 0)
+    }
+
+    /// The end of the match that starts at `at`, with its captures in `slots`, where a glance
+    /// left it. The caller has the frame for it.
     #[inline(always)]
     pub(super) fn run<U: Unit>(
         &mut self,
         text: &[U],
         wide: U::Wide<'_>,
         at: usize,
+        left: Left,
         registers: &mut Registers,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
     ) -> Result<Option<usize>, TooMany> {
-        let before = if self.looks_back {
-            let unit = text.get(at.wrapping_sub(1));
-            self.before[usize::from(self.classes[unit.map_or(EDGE, |unit| unit.place(wide))])]
+        let from = if left != Left::START {
+            Ok(((left.0 >> 32) as usize, left.0 as u32))
         } else {
-            0
+            let before = if self.looks_back {
+                let unit = text.get(at.wrapping_sub(1));
+                self.before[usize::from(self.classes[unit.map_or(EDGE, |unit| unit.place(wide))])]
+            } else {
+                0
+            };
+            // SAFETY: there is a start for each kind of unit before.
+            match unsafe { *self.starts.get_unchecked(usize::from(before)) } {
+                NO_START => Err(before),
+                state => Ok((at, state.into())),
+            }
         };
-        // SAFETY: there is a start for each kind of unit before.
-        let state = unsafe { *self.starts.get_unchecked(usize::from(before)) };
-        let end = if state == NO_START {
-            registers[usize::from(LEFT_AT)].write(at as i32);
-            registers[usize::from(LEFT_STATE)].write(before.into());
-            UNSTARTED
-        } else {
-            self.pass(text, wide, at, state.into(), NONE, registers, slots)
+        let end = match from {
+            Ok((at, cell)) => self.pass(text, wide, at, cell, NONE, registers, slots),
+            Err(before) => {
+                registers[usize::from(LEFT_AT)].write(at as i32);
+                registers[usize::from(LEFT_STATE)].write(before.into());
+                UNSTARTED
+            }
         };
         if end < NONE {
             return self.resume(text, wide, end, registers, slots);
@@ -1168,14 +1247,15 @@ impl Automaton {
         Ok((why != NONE).then_some(why as usize))
     }
 
-    /// Goes on from `at` in a state. Returns the end of the match or why it left.
+    /// Goes on from `at` with a cell for the unit there, or in a state. Returns the end of the
+    /// match or why it left.
     #[inline(always)]
     fn pass<U: Unit>(
         &self,
         text: &[U],
         wide: U::Wide<'_>,
         at: usize,
-        mut state: u32,
+        mut cell: Cell,
         mut end: i32,
         registers: &mut Registers,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
@@ -1183,7 +1263,6 @@ impl Automaton {
         debug_assert!(at <= text.len());
         let cells = self.cells.as_ptr();
         let tail = text.as_ptr_range().end;
-        // Counted up to zero, which takes an instruction less for each unit.
         let mut left = at as isize - text.len() as isize;
         // SAFETY: `left` is below zero and not further from the end than the start is, a place is
         // below `PLACES`, a state has a cell for each class, a cell holds the place of a state,
@@ -1193,23 +1272,16 @@ impl Automaton {
         let cell_of =
             |state: u32, class: u8| unsafe { *cells.add(state as usize + usize::from(class)) };
         loop {
-            let cell = loop {
-                if left == 0 {
-                    // The first class is that of the end, which no way takes.
-                    break cell_of(state, 0);
-                }
-                state = cell_of(state, class_at(left));
-                if (state as i32) < 0 {
-                    break state;
-                }
-                left += 1;
-            };
+            if (cell as i32) >= 0 {
+                cell = self.skip(text, wide, &mut left, cell);
+            }
             let at = text.len() as i32 + left as i32;
             let act = act_of(cell);
-            state = cell & PLACE;
+            let state = cell & PLACE;
             if act < DEAD {
                 registers[act as usize].write(at);
                 left += 1;
+                cell = state;
                 continue;
             }
             if act < FIRST_ACT {
@@ -1224,6 +1296,7 @@ impl Automaton {
                     }
                     left = few + more;
                     if more < 0 || few == 0 {
+                        cell = state;
                         continue;
                     }
                     slots[1] = end;
@@ -1271,6 +1344,7 @@ impl Automaton {
                 }
             }
             left += 1;
+            cell = state;
         }
     }
 }

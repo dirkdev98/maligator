@@ -15,7 +15,7 @@ use regress::{find_byte, find_unit};
 use super::FAST_CAPTURE_SLOTS;
 
 mod automaton;
-use automaton::{Automaton, TooMany};
+use automaton::{Automaton, Glance, Left, TooMany};
 
 /// The place of the end of the text in a set, and that of the start where a set tells what
 /// comes before a position.
@@ -2666,7 +2666,7 @@ impl Program {
         // Most searches of one place end at its first two units, which takes no frame.
         let groups = if self.anchored || only_start {
             if self.can_start(search, start) {
-                self.find_at(text, search.wide, start, slots)
+                self.find_at(text, search.wide, start, slots, Left::START)
             } else {
                 0
             }
@@ -2678,6 +2678,33 @@ impl Program {
             self.find_later(text, search.wide, start, slots)
         };
         (!past.strange.get()).then_some(groups)
+    }
+
+    /// What `search` gives for a match that can only start at `at`, mostly without a frame.
+    #[inline(always)]
+    pub(super) fn search_at(
+        &self,
+        text: &[u8],
+        at: usize,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+    ) -> i32 {
+        if self.anchored && at != 0 {
+            return 0;
+        }
+        // SAFETY: each search is over before the next one starts, and lends the automaton to
+        // nothing that outlives it.
+        let left = match unsafe { &*self.automaton.as_ptr() } {
+            Some(made) => match made.glance(text, at) {
+                Glance::None => return 0,
+                Glance::Ends(end) => {
+                    (slots[0], slots[1]) = (at as i32, end as i32);
+                    return 1;
+                }
+                Glance::Left(left) => left,
+            },
+            None => Left::START,
+        };
+        self.find_at(text, (), at, slots, left)
     }
 
     // The searches below take the parts of a `Search`, which fit in registers, so that `search`
@@ -2733,7 +2760,7 @@ impl Program {
                 .all(|(&byte, &unit)| U::from(byte) == unit)
     }
 
-    /// The match that starts at `at`, which the caller has looked at.
+    /// The match that starts at `at`, which the caller has looked at as far as `left`.
     #[inline(never)]
     fn find_at<'a, U: Unit>(
         &'a self,
@@ -2741,12 +2768,13 @@ impl Program {
         wide: U::Wide<'a>,
         at: usize,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
+        left: Left,
     ) -> i32 {
         let search = self.over(text, wide);
         let mut automaton = self.automaton.borrow_mut();
         if let Some(made) = &mut *automaton {
             let mut registers = automaton::NO_REGISTERS;
-            match made.run(search.text, search.wide, at, &mut registers, slots) {
+            match made.run(search.text, search.wide, at, left, &mut registers, slots) {
                 Ok(None) => return 0,
                 Ok(Some(end)) => {
                     (slots[0], slots[1]) = (at as i32, end as i32);
@@ -2844,7 +2872,14 @@ impl Program {
     ) -> Result<i32, TooMany> {
         let mut registers = automaton::NO_REGISTERS;
         self.scan(search, at, only_start, slots, rows, |at, slots| {
-            automaton.run(search.text, search.wide, at, &mut registers, slots)
+            automaton.run(
+                search.text,
+                search.wide,
+                at,
+                Left::START,
+                &mut registers,
+                slots,
+            )
         })
     }
 
@@ -3260,6 +3295,25 @@ mod tests {
         }
     }
 
+    /// A search of one place gives the same with and without the check that it can start there.
+    fn places_agree(source: &str, program: &Program, text: &[u8]) {
+        for start in 0..=text.len() {
+            let [mut slots, mut expected] = [[77; FAST_CAPTURE_SLOTS]; 2];
+            let count = program.search_at(text, start, &mut slots);
+            assert_eq!(
+                Some(count),
+                program.search(text, start, true, &mut expected),
+                "/{source}/ {text:?} {start}"
+            );
+            let groups = 2 * count as usize;
+            assert_eq!(
+                slots[..groups],
+                expected[..groups],
+                "/{source}/ {text:?} {start}"
+            );
+        }
+    }
+
     /// Whether the pattern has a program for each kind of text, after every search of every
     /// subject gave what the general engine finds.
     fn agrees(source: &str, flags: &str, subjects: &[Vec<u16>]) -> bool {
@@ -3275,6 +3329,7 @@ mod tests {
             if let (Some(program), Some(narrow)) = (&bytes, narrow.collect::<Option<Vec<_>>>()) {
                 collection_agrees(source, program, &narrow);
                 starts_agree(source, program, &narrow);
+                places_agree(source, program, &narrow);
                 searches_agree(source, program, &re, &narrow, text);
             }
             if let Some(program) = &wide {
