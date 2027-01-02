@@ -174,6 +174,12 @@ MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMET
     MAL_COMPILED_TAIL_RETURN(vm, mal_vm_call_native_declined( \
         receiver, count, first, second, env, callee, entry_state, vm))
 
+/** The receiver check of this native entry throws before any other work. */
+MAL_COMPILED_CALL MalValue mal_vm_call_native_bad_receiver(MAL_NATIVE_DIRECT_PARAMETERS);
+#define MAL_NATIVE_BAD_RECEIVER() \
+    MAL_COMPILED_TAIL_RETURN(vm, mal_vm_call_native_bad_receiver( \
+        receiver, count, first, second, env, callee, entry_state, vm))
+
 /**
  * Defines the direct entry `name` that runs `callback` itself where `applies`, with which that
  * reaches no safepoint. There are at least `least` arguments then, which `applies` can use.

@@ -214,4 +214,82 @@ for (const kind of kinds) {
 	]);
 	say(settled.map(({ value, reason }) => value ?? show(reason)).join(" | "));
 }
+/** What a program calls to find out what a value is: each takes only an object of its own kind. */
+const brands = {
+	map: Object.getOwnPropertyDescriptor(Map.prototype, "size").get,
+	set: Object.getOwnPropertyDescriptor(Set.prototype, "size").get,
+	weakMap: WeakMap.prototype.has,
+	weakSet: WeakSet.prototype.has,
+	weakRef: WeakRef.prototype.deref,
+	date: Date.prototype.getTime,
+};
+const branded = [
+	new Map([[1, 1]]),
+	new (class extends Set {})([1, 2]),
+	new WeakMap(),
+	new WeakSet(),
+	new WeakRef(brands),
+	new Date(0),
+	new Proxy(new Map(), {}),
+	Object.create(Map.prototype),
+	7,
+	undefined,
+];
+function isOf(brand, value) {
+	try {
+		brand.call(value, value);
+		return "y";
+	} catch {
+		return "n";
+	}
+}
+function reasonOf(brand, value) {
+	try {
+		brand.call(value, value);
+		return "none";
+	} catch (error) {
+		return error.constructor.name;
+	}
+}
+function lastReason(brand) {
+	let last;
+	for (const value of branded) {
+		try {
+			brand.call(value, value);
+		} catch (error) {
+			last = error;
+		}
+	}
+	return last.constructor.name;
+}
+function rethrown(brand, value) {
+	let way = "";
+	try {
+		try {
+			brand.call(value, value);
+			way += "fine ";
+		} finally {
+			way += "finally ";
+		}
+	} catch {
+		way += "caught";
+	}
+	return way;
+}
+function thenFails(brand, value) {
+	try {
+		brand.call(value, value);
+	} catch {}
+	try {
+		fails("value");
+	} catch (error) {
+		return show(error);
+	}
+}
+for (const brand of Object.values(brands).map(hidden)) {
+	say(branded.map((value) => isOf(brand, value)).join(""), lastReason(brand));
+	for (const value of branded)
+		say(reasonOf(brand, value), rethrown(brand, value), thenFails(brand, value));
+}
+
 console.log(lines.join("\n"));

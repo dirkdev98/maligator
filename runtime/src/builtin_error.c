@@ -160,20 +160,18 @@ static __attribute__((noinline)) MalObject *mal_error_new(
                          MAL_VALUE_UNDEFINED, message};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalObject *error = nullptr;
-    if (limit != 0) {
-        if (mal_error_capture_value(vm, limit, -1, &roots[1])) {
-            error = has_message
-                ? mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.stack_message, roots + 1, 2)
-                : mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.stack, roots + 1, 1);
-            mal_error_own_stack_value(error, roots[1]);
-        }
-    } else {
-        error = has_message
-            ? mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.message, roots + 2, 1)
-            : mal_object_new(&vm->heap, prototype);
+    const bool captures = limit != 0;
+    if (captures && !mal_error_capture_value(vm, limit, -1, &roots[1])) {
+        mal_gc_unroot(&root);
+        return nullptr;
     }
-    if (error != nullptr) mal_error_mark_error_data(error);
+    const u32 count = (u32) captures + (u32) has_message;
+    MalShape *shape = captures ? (has_message ? vm->error_shapes.stack_message : vm->error_shapes.stack)
+                              : vm->error_shapes.message;
+    MalObject *error = count == 0 ? mal_object_new(&vm->heap, prototype)
+        : mal_object_new_shaped(&vm->heap, prototype, shape, roots + (captures ? 1 : 2), count);
+    if (captures) mal_error_own_stack_value(error, roots[1]);
+    mal_error_mark_error_data(error);
     mal_gc_unroot(&root);
     return error;
 }

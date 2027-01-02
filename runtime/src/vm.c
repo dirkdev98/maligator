@@ -2326,7 +2326,7 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) bool mal_stac
     return false;
 }
 
-static __attribute__((noinline, cold)) void mal_stack_decode_addresses(MalVm *vm, MalStackTrace *trace) {
+static MAL_RARELY_RUN void mal_stack_decode_addresses(MalVm *vm, MalStackTrace *trace) {
     const uptr start = vm->native_stack_text().start;
     MalCompiledFrameWalk walk = {.vm = vm};
     i32 count = 0;
@@ -2682,6 +2682,23 @@ __attribute__((noinline)) MalValue mal_vm_call_known_native(
     vm->gc_native_frames--;
     mal_gc_callee_roots_end(vm, &roots);
     return result;
+}
+
+MAL_RARELY_RUN __attribute__((no_sanitize("address", "thread")))
+MAL_COMPILED_CALL MalValue mal_vm_call_native_bad_receiver(MAL_NATIVE_DIRECT_PARAMETERS) {
+#if MAL_NATIVE_FRAME_WALK
+    if (vm->native_return != nullptr && vm->completion.kind != MAL_COMPLETION_THROW && !mal_gc_terminating()) {
+        volatile uptr *record = __builtin_frame_address(0);
+        const MalNativeReturn *site = vm->native_return(vm, record[1]);
+        // The direct return address identifies the JavaScript landing that takes this completion.
+        if (site != nullptr && site->drops_exception && site->handler != 0) {
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = MAL_VALUE_UNDEFINED};
+            record[1] = site->handler;
+            return MAL_VALUE_UNDEFINED;
+        }
+    }
+#endif
+    MAL_NATIVE_DECLINE();
 }
 
 __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {

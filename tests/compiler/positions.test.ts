@@ -59,13 +59,13 @@ test("a table without names doesn't end in a zero word, wherever its rows end", 
 
 test("a table gives back where each call returns to and where its exception goes", () => {
 	const returns = [
-		{ offset: 8, entry: 1, constructs: false, handler: 400 },
+		{ offset: 8, entry: 1, constructs: false, handler: 400, dropsException: true },
 		{ offset: 40, entry: 3, constructs: true, handler: 400 },
 		{ offset: 44, entry: 2, constructs: false, handler: undefined },
 		{ offset: 48, entry: 2, constructs: true, handler: undefined },
 		{ offset: 4096, entry: 0, constructs: false, handler: 4096 },
 		{ offset: 5000, entry: 3, constructs: true, handler: 12 },
-		{ offset: 5004, entry: 3, constructs: false, handler: 90_000 },
+		{ offset: 5004, entry: 3, constructs: false, handler: 90_000, dropsException: true },
 		{ offset: 90_004, entry: 3, constructs: false, handler: 400 },
 	];
 	const rows: ReadonlyArray<Row> = [

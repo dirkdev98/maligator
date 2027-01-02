@@ -3028,8 +3028,9 @@ function encode<Relocation>(
 		return { entry: shownRow + 1, constructs };
 	};
 	const returns: Array<
-		Pick<TakenExit, "shown" | "handler"> &
-			FrameCall & { readonly label: Label; readonly inLoop: boolean }
+		Pick<TakenExit, "shown" | "handler"> & {
+			readonly dropsException: boolean;
+		} & FrameCall & { readonly label: Label; readonly inLoop: boolean }
 	> = [];
 	/** What maps of the frame need besides the values, unless exact roots do without them. */
 	const frameStores: FrameStores | undefined = options.preciseRoots
@@ -3048,11 +3049,10 @@ function encode<Relocation>(
 	 * For the call of an exit, whose return address then tells a trace the position, and what it
 	 * enters where to go with an exception.
 	 */
-	const returnOf = ({
-		shown,
-		read,
-		handler: to,
-	}: Pick<TakenExit, "shown" | "read" | "handler">): Label | undefined => {
+	const returnOf = (
+		{ shown, read, handler: to }: Pick<TakenExit, "shown" | "read" | "handler">,
+		dropsException = false,
+	): Label | undefined => {
 		if (shown === undefined && (read === undefined || frameStores === undefined))
 			return undefined;
 		const label = asm.label();
@@ -3066,6 +3066,7 @@ function encode<Relocation>(
 			locations: current.location,
 			site,
 			handler: to,
+			dropsException,
 			label,
 			inLoop,
 		});
@@ -6811,9 +6812,9 @@ function encode<Relocation>(
 		asm.constant32(COUNT, count);
 	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
-	const callDispatched = (taken: TakenExit) => {
+	const callDispatched = (taken: TakenExit, dropsException = false) => {
 		if (target.sharedCode) {
-			asm.call(SHARED_CODE.dispatch, returnOf(taken));
+			asm.call(SHARED_CODE.dispatch, returnOf(taken, dropsException));
 			return;
 		}
 		const entered = asm.label();
@@ -6826,7 +6827,22 @@ function encode<Relocation>(
 			},
 		);
 		asm.bind(entered);
-		asm.callRegister(T0, returnOf(taken));
+		asm.callRegister(T0, returnOf(taken, dropsException));
+	};
+	/** A finally that propagates the exception still uses its landing's value. */
+	const dropsExceptionAt = (index: number): boolean => {
+		const check = ir.blockStart[analysis.blockOf[index]! + 1]! - 1;
+		if (ir.op[check] !== Op.Check) return false;
+		const landing = ir.c[check]!;
+		const end = ir.blockStart[landing + 1]!;
+		let exception = ir.blockStart[landing]!;
+		while (exception < end && ir.op[exception] === Op.Phi) exception++;
+		const { userStart } = analysis.uses;
+		return (
+			exception < end &&
+			ir.op[exception] === Op.Exception &&
+			userStart[exception] === userStart[exception + 1]
+		);
 	};
 	/** Calls a value that this function knows nothing of. */
 	const emitDispatchedCall = (
@@ -6843,7 +6859,7 @@ function encode<Relocation>(
 			receiver === undefined ? passUndefined : (to) => readInto(to, receiver),
 			counted,
 		);
-		callDispatched(taken);
+		callDispatched(taken, taken.handler !== undefined && dropsExceptionAt(index));
 		endExit(taken);
 		guessedResult(index);
 	};
@@ -14930,15 +14946,18 @@ function encode<Relocation>(
 					returns,
 				);
 	const table = encodePositions(inputs.positions, {
-		returns: returns.map(({ shown, handler: to, label, inLoop }, index) => ({
-			inLoop,
-			offset: asm.labelOffset(label),
-			entry: shown?.entry ?? 0,
-			constructs: shown?.constructs ?? false,
-			hidden: shown === undefined,
-			map: maps?.of[index],
-			handler: to === undefined ? undefined : asm.labelOffset(to),
-		})),
+		returns: returns.map(
+			({ shown, handler: to, label, inLoop, dropsException }, index) => ({
+				inLoop,
+				dropsException,
+				offset: asm.labelOffset(label),
+				entry: shown?.entry ?? 0,
+				constructs: shown?.constructs ?? false,
+				hidden: shown === undefined,
+				map: maps?.of[index],
+				handler: to === undefined ? undefined : asm.labelOffset(to),
+			}),
+		),
 		unit: target.codeUnit,
 		maps,
 	});

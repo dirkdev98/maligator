@@ -710,8 +710,11 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
     u32 moved = 0;
     // As the table has it: none, the shared one, or where one of its own is.
     u32 handler = 0;
+    bool drops_exception = false;
     while (after < wanted && returns.at < returns.end) {
-        after += mal_poc_read_number(&returns);
+        u32 distance = mal_poc_read_number(&returns);
+        drops_exception = distance == 0;
+        after += drops_exception ? mal_poc_read_number(&returns) : distance;
         moved = mal_poc_read_number(&returns);
         entry += (u32) mal_poc_read_difference(moved >> 3);
         handler = moved & 3;
@@ -734,6 +737,7 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
         },
         .constructs = (moved & 3) == MAL_POC_RETURN_NEW,
         .in_loop = (moved & 4) != 0,
+        .drops_exception = drops_exception,
         .map = map,
         .handler = handler == 0 ? 0 : (uptr) row->entry + (uptr) MAL_POC_CODE_UNIT *
             (handler == 1 ? shared : after + (u32) mal_poc_read_difference(handler - 2)),

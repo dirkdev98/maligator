@@ -77,6 +77,11 @@ static MalValue mal_builtin_weak_ref_prototype_deref(
     return target;
 }
 
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_ref_deref_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (!mal_value_is_weak_ref_object(receiver)) MAL_NATIVE_BAD_RECEIVER();
+    MAL_NATIVE_DECLINE();
+}
+
 void mal_builtin_weak_ref_install(MalVm *vm) {
     MalObject *prototype = mal_object_new(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
@@ -102,5 +107,6 @@ void mal_builtin_weak_ref_install(MalVm *vm) {
         mal_value_from_string(mal_intrinsic_ascii(vm, "WeakRef")), MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag_desc);
 
-    mal_intrinsic_define_method_n(vm, prototype, "deref", 0, mal_builtin_weak_ref_prototype_deref);
+    mal_intrinsic_define_direct_method(vm, prototype, "deref", 0,
+        mal_builtin_weak_ref_prototype_deref, mal_builtin_weak_ref_deref_direct_entry);
 }

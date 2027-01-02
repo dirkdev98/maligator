@@ -603,6 +603,7 @@ typedef struct MalNativeReturn {
     /** Whether the call is a `new`, for a callee that is no class constructor. */
     bool constructs;
     bool in_loop;
+    bool drops_exception;
     /** Where the callee returns to instead with an exception, or zero if the caller tests for one. */
     uptr handler;
     MalNativeFrameMap map;

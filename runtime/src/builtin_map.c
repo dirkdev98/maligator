@@ -742,11 +742,6 @@ static MalObject *mal_builtin_map_scaffold(
     return prototype;
 }
 
-static void mal_builtin_map_define_size(MalVm *vm, MalObject *prototype, MalNativeFunctionCallback getter) {
-    mal_intrinsic_define_getter(
-        vm, prototype, "size", "get size", getter, MAL_PROPERTY_CONFIGURABLE);
-}
-
 #define MAL_MAP_MEMBERS_1(X) \
     X(map_members_1_groupBy, "groupBy", 2, mal_builtin_map_group_by)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_1, MAL_MAP_MEMBERS_1)
@@ -782,6 +777,11 @@ static MAL_COMPILED_CALL MalValue mal_builtin_map_set_direct_entry(MAL_NATIVE_DI
     if (count != ~2 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
     mal_map_object_set_hinted(mal_value_to_map_object(receiver), first, second);
     return receiver;
+}
+
+static MAL_COMPILED_CALL MalValue mal_builtin_map_size_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (!mal_value_is_map_object(receiver)) MAL_NATIVE_BAD_RECEIVER();
+    return mal_value_from_i32((i32) mal_map_object_size(mal_value_to_map_object(receiver)));
 }
 
 static MAL_COMPILED_CALL MalValue mal_builtin_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
@@ -825,7 +825,8 @@ static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_set_direct_entry(MAL_NATI
 }
 
 static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
-    if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
+    if (!mal_value_is_weak_map_object(receiver)) MAL_NATIVE_BAD_RECEIVER();
+    if (count != ~1) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_weak_map_object_has(mal_value_to_weak_map_object(receiver), first));
 }
 
@@ -863,7 +864,8 @@ MAL_RARELY_RUN void mal_builtin_map_install(MalVm *vm) {
     MalPropertyDesc iterator_desc = mal_intrinsic_data_desc(entries, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &iterator_desc);
 
-    mal_builtin_map_define_size(vm, prototype, mal_builtin_map_prototype_size_getter);
+    mal_intrinsic_define_direct_getter(vm, prototype, "size", "get size",
+        mal_builtin_map_prototype_size_getter, mal_builtin_map_size_direct_entry);
     mal_intrinsic_define_species(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]));
 
     MalObject *weak_prototype = mal_builtin_map_scaffold(

@@ -34,6 +34,8 @@ export interface ReturnPosition {
 	 * the code itself looks whether there is one.
 	 */
 	readonly handler?: number | undefined;
+	/** The handler never consumes the exception value. */
+	readonly dropsException?: boolean | undefined;
 }
 
 /** The returns of a function, with the bytes that every offset is a multiple of. */
@@ -56,8 +58,9 @@ const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
  *
  * It starts with how many bytes the returns take, and, if there are any, the units of code to
  * the handler that most of them share, or zero, times two, plus one when the `FrameMaps`
- * follow: the words, the number of maps, and each with its length. Per return follow the units
- * of code since the one before it, then the zigzag difference in entry with that one, times
+ * follow: the words, the number of maps, and each with its length. A return whose handler
+ * drops the exception starts with zero. Per return follow the units of code since the one
+ * before it, then the zigzag difference in entry with that one, times
  * eight, plus four for a call in a loop and its `ReturnKind`. An `other` or a `new`
  * has another number, for its handler: zero
  * for none, one for the shared one, or two more than the zigzag units of code from the return
@@ -127,6 +130,7 @@ function encodeReturns({ returns, unit, maps }: ReturnTable): Array<number> {
 				: handler === undefined
 					? ReturnKind.plain
 					: ReturnKind.shared;
+		if (row.dropsException) writeNumber(bytes, 0);
 		writeNumber(bytes, (offset - after) / unit);
 		writeNumber(bytes, zigzag(entry - shown) * 8 + Number(inLoop) * 4 + kind);
 		if (own) writeNumber(bytes, zigzag((handler - offset) / unit) + 2);
@@ -245,7 +249,9 @@ export function verifyPositions(
 		}
 	}
 	for (let offset = 0, entry = 0; at < rowsAt;) {
-		const distance = number();
+		const first = number();
+		const dropsException = first === 0;
+		const distance = dropsException ? number() : first;
 		const moved = number();
 		const kind = moved & 3;
 		offset += distance;
@@ -258,6 +264,8 @@ export function verifyPositions(
 			from === 0 ? undefined : from === 1 ? shared : offset + signed(from - 2);
 		if (handler !== undefined && handler <= 0)
 			fail(`the call that returns to ${offset} has a handler at ${handler}`);
+		if (dropsException && (handler === undefined || kind === ReturnKind.new))
+			fail(`the call that returns to ${offset} cannot drop its exception`);
 		const place = maps === 0 ? 0 : number();
 		const map = (place >>> 1) - 1;
 		const hidden = (place & 1) !== 0;
@@ -268,6 +276,7 @@ export function verifyPositions(
 			entry,
 			constructs: kind === ReturnKind.new,
 			...((moved & 4) !== 0 && { inLoop: true }),
+			...(dropsException && { dropsException }),
 			hidden,
 			map: map < 0 ? undefined : map,
 			handler,

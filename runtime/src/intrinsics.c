@@ -566,6 +566,21 @@ MalNativeFunctionObject *mal_intrinsic_direct_function(
         : mal_native_function_object_new_arity(&vm->heap, prototype, name, length, callback);
 }
 
+MAL_RARELY_RUN void mal_intrinsic_define_direct_getter(
+    MalVm *vm, MalObject *object, const byte *name, const byte *getter_name,
+    MalNativeFunctionCallback getter, MalNativeDirect direct
+) {
+    MalKey key = mal_intrinsic_string_key(vm, name);
+    MalNativeFunctionObject *function = mal_intrinsic_direct_function(vm,
+        mal_intrinsic_ascii(vm, getter_name), 0, getter, direct);
+    MalValue value = mal_value_from_native_function_object(function);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    MalPropertyDesc desc = mal_intrinsic_accessor_desc(value, MAL_VALUE_UNDEFINED, MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(object, key, &desc);
+    mal_gc_unroot(&root);
+}
+
 MalValue mal_intrinsic_define_direct_method(
     MalVm *vm, MalObject *object, const byte *name, i32 length,
     MalNativeFunctionCallback callback, MalNativeDirect direct

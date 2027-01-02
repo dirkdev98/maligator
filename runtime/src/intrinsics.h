@@ -656,6 +656,10 @@ MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte 
 /** A built-in function with a direct entry, or without one where every call has to be seen. */
 MalNativeFunctionObject *mal_intrinsic_direct_function(
     MalVm *vm, MalString *name, i32 length, MalNativeFunctionCallback callback, MalNativeDirect direct);
+/** Install a getter with a direct entry for compiled code. */
+void mal_intrinsic_define_direct_getter(
+    MalVm *vm, MalObject *object, const byte *name, const byte *getter_name,
+    MalNativeFunctionCallback getter, MalNativeDirect direct);
 /** mal_intrinsic_define_method_n for a method that also has an entry of its own for compiled code. */
 MalValue mal_intrinsic_define_direct_method(
     MalVm *vm, MalObject *object, const byte *name, i32 length,
