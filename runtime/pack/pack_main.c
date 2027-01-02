@@ -1960,7 +1960,7 @@ static_assert(sizeof(MalPocFrameText) <= MAL_POC_FRAME_TEXT_WORDS * sizeof(u64))
 // In a proven string chain, the undefined marker names the bytes in this activation.
 static MalValue mal_poc_materialize_frame_text(MalVm *vm, const MalPocFrameText *text) {
     MalString *string = mal_string_new_latin1_cell(&vm->heap, text->length);
-    memcpy(mal_string_inline_latin1(string), text->units, text->length);
+    mal_string_copy_latin1_units(mal_string_inline_latin1(string), text->units, text->length);
     return mal_value_from_string(string);
 }
 
@@ -1988,10 +1988,10 @@ MalValue mal_poc_frame_text_append(MalVm *vm, MalValue left, MalValue right, voi
                 if (!deferred) {
                     const u8 *head = mal_string_contiguous_latin1(prefix);
                     if (head == nullptr) goto spill;
-                    memcpy(text->units, head, length);
+                    mal_string_copy_latin1_units(text->units, head, length);
                 }
                 if (part_length == 1) text->units[length] = tail[0];
-                else memcpy(text->units + length, tail, part_length);
+                else mal_string_copy_latin1_units(text->units + length, tail, part_length);
                 text->length = (u32) (length + part_length);
                 return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
             }

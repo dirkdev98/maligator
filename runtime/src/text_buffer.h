@@ -58,33 +58,9 @@ static inline MalTextBufferStatus mal_text_buffer_push(MalTextBuffer *buffer, c1
     return mal_text_buffer_push_slow(buffer, code_unit);
 }
 
-/**
- * Copy `size` non-overlapping bytes. JSON keys and short strings are a few bytes
- * long, where a libc call costs more than the copy; two overlapping fixed-size
- * moves cover every size up to 16 without touching bytes outside either range.
- */
+/** Copies `size` bytes of units, of either width, between ranges that don't overlap. */
 static inline void mal_text_buffer_copy_bytes(void *destination, const void *source, usize size) {
-    u8 *to = destination;
-    const u8 *from = source;
-    if (size > 16) {
-        memcpy(to, from, size);
-    } else if (size >= 8) {
-        u64 head, tail;
-        memcpy(&head, from, 8);
-        memcpy(&tail, from + size - 8, 8);
-        memcpy(to, &head, 8);
-        memcpy(to + size - 8, &tail, 8);
-    } else if (size >= 4) {
-        u32 head, tail;
-        memcpy(&head, from, 4);
-        memcpy(&tail, from + size - 4, 4);
-        memcpy(to, &head, 4);
-        memcpy(to + size - 4, &tail, 4);
-    } else if (size != 0) {
-        to[0] = from[0];
-        to[size / 2] = from[size / 2];
-        to[size - 1] = from[size - 1];
-    }
+    mal_string_copy_latin1_units(destination, source, size);
 }
 
 MalTextBufferStatus mal_text_buffer_append_units_slow(

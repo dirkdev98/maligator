@@ -44,6 +44,36 @@ for (const unit of ["é", "雪"]) {
 	console.log(pieces.join("|"));
 }
 
+// No short period, so a unit that lands in the wrong place shows.
+const distinctText = Array.from(
+	{ length: 120 },
+	(_, index) => index.toString(36) + "-",
+).join("");
+
+function chainedText(text, separator) {
+	let out = text;
+	out += separator;
+	out += text;
+	return out;
+}
+
+function textOfLength(length) {
+	const text = distinctText.slice(7, 7 + length);
+	return [
+		text + "|",
+		"|" + text,
+		`${text}/${text}`,
+		text + length,
+		length + text,
+		chainedText(text, "+"),
+		JSON.stringify({ text }),
+	];
+}
+
+for (let length = 0; length <= 70; length++) console.log(textOfLength(length).join("\n"));
+for (let length = 222; length <= 242; length++)
+	console.log(textOfLength(length).join("\n"));
+
 function normalize(text) {
 	const trimmed = text.trim();
 	return trimmed + ":" + Math.abs(trimmed.length);

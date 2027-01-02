@@ -545,11 +545,9 @@ MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i
                 const u8 *units = mal_string_inline_latin1(string);
                 if (size <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
                     memcpy(text + length, units, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
-                else memcpy(text + length, units, size);
-            } else if (size <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
-                mal_string_copy_inline_latin1(text + length, string->latin1_units, size);
+                else mal_string_copy_latin1_units(text + length, units, size);
             } else {
-                memcpy(text + length, string->latin1_units, size);
+                mal_string_copy_latin1_units(text + length, string->latin1_units, size);
             }
             length += size;
         } else if (mal_value_is_int32(part)) {
@@ -572,8 +570,10 @@ MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i
     if (first != nullptr && first->length == length) return first;
     MalString *result = mal_string_new_latin1_cell(heap, length);
     u8 *units = mal_string_inline_latin1(result);
-    if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) mal_string_copy_inline_latin1(units, text, length);
-    else memcpy(units, text, length);
+    // One move for a short result: the next join reads this payload in one move too, which
+    // waits for memory when two stores made it.
+    if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) memcpy(units, text, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
+    else mal_string_copy_latin1_units(units, text, length);
     return result;
 }
 
@@ -601,8 +601,7 @@ bool mal_ops_add_string_int32(
     u8 *units = mal_string_inline_latin1(result);
     mal_number_write_int32_digits(integer, units + (number_first ? digit_count : length));
     if (number_first) units += digit_count;
-    if (text_length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) mal_string_copy_inline_latin1(units, text, text_length);
-    else memcpy(units, text, text_length);
+    mal_string_copy_latin1_units(units, text, text_length);
     *out = mal_value_from_string(result);
     return true;
 }

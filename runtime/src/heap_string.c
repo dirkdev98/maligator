@@ -827,16 +827,7 @@ static bool mal_string_range_is_latin1(MalString *string, usize offset, usize le
 static void mal_string_copy_flat_part_latin1(const MalString *string, u8 *destination) {
     if (string->length == 0) return;
     MalStringSegment segment = mal_string_leaf_segment(string, 0, string->length);
-    if (segment.length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
-        mal_string_copy_inline_latin1(destination, segment.latin1_units, segment.length);
-    } else if (segment.length <= 2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
-        // The two fixed-size copies may overlap in the fresh result, and neither reads past the source.
-        usize tail = segment.length - MAL_STRING_INLINE_LATIN1_CODE_UNITS;
-        memcpy(destination, segment.latin1_units, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
-        memcpy(destination + tail, segment.latin1_units + tail, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
-    } else {
-        memcpy(destination, segment.latin1_units, segment.length);
-    }
+    mal_string_copy_latin1_units(destination, segment.latin1_units, segment.length);
 }
 
 #define MAL_STRING_PARTS_ROPE_MIN_LENGTH 65536
@@ -1566,14 +1557,9 @@ static MalString *mal_string_new_latin1(
         string = result.string;
     } else if (length <= (owned ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_CELL_LATIN1_CODE_UNITS)) {
         // An adopted buffer past the struct payload is cheaper to keep than to copy.
-        string = mal_heap_alloc(heap, mal_string_inline_latin1_bytes(length), MAL_HEAP_STRING);
-        mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
-        if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
-            mal_string_copy_inline_latin1(mal_string_inline_latin1(string), units, length);
-        else
-            memcpy(mal_string_inline_latin1(string), units, length);
+        string = mal_string_new_cell(heap, length, true);
+        mal_string_copy_latin1_units(mal_string_inline_latin1(string), units, length);
         if (owned) gc_free_raw(heap, (void *) units);
-        MAL_PERF_COUNT(string_inline_allocations);
     } else {
         string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
         mal_string_init_flat(string, MAL_STRING_STORAGE_OWNED, true, length);

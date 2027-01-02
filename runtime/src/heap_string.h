@@ -272,6 +272,26 @@ static inline void mal_string_copy_inline_latin1(u8 *destination, const u8 *sour
     }
 }
 
+/**
+ * Copies units between ranges that don't overlap. Most text is short, where a libc call costs
+ * more than these moves, which touch no byte outside either range.
+ */
+static inline void mal_string_copy_latin1_units(u8 *destination, const u8 *source, usize length) {
+    static_assert(MAL_STRING_INLINE_LATIN1_CODE_UNITS == 16);
+    if (length <= 16) {
+        mal_string_copy_inline_latin1(destination, source, length);
+    } else if (length <= 64) {
+        if (length > 32) {
+            memcpy(destination + 16, source + 16, 16);
+            memcpy(destination + length - 32, source + length - 32, 16);
+        }
+        memcpy(destination, source, 16);
+        memcpy(destination + length - 16, source + length - 16, 16);
+    } else {
+        memcpy(destination, source, length);
+    }
+}
+
 static inline const c16 *mal_string_code_units(const MalString *string) {
     // Empty external strings still need a valid pointer for C memory operations.
     if (string->length == 0 ||
