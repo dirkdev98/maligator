@@ -1030,10 +1030,10 @@ typedef struct MalBuiltinMissingRow {
     /** Where the chain starts, which also tells realms apart. */
     const MalObject *prototype;
     /**
-     * The epoch the absence was proven under: for a read the one of the watched objects, any of
-     * which can get the name. See mal_vm_epoch_row_fillable.
+     * The watched-objects epoch the absence was proven under: a new name on any
+     * watched object can answer it. See mal_vm_epoch_row_fillable.
      */
-    u32 epoch;
+    u32 watched_epoch;
 } MalBuiltinMissingRow;
 
 /** Compares the address, since the tag of an object's value takes its heap type to make. */
@@ -1106,6 +1106,16 @@ static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(con
     return (u32) ((bits ^ __builtin_rotateright64(bits, 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
 }
 
+/** Whether neither the built-in prototype `start` nor anything above it is known to have `key`. */
+static inline __attribute__((always_inline)) bool mal_vm_builtin_missing_from(
+    const MalVm *vm, const MalObject *start, MalValue key
+) {
+    if (vm->builtin_missing_rows == nullptr) return false;
+    const MalBuiltinMissingRow *row = &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(start, key)];
+    return row->key == key && row->prototype == start &&
+        row->watched_epoch == vm->semantic_epochs.watched_objects;
+}
+
 /**
  * Whether a load of `key`, a stable string or a negative int32, is known to find nothing
  * on the receiver: it owns no named property and an earlier load found its builtin
@@ -1114,14 +1124,10 @@ static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(con
 static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
     const MalVm *vm, MalValue receiver, MalValue key
 ) {
-    if (vm->builtin_missing_rows == nullptr) return false;
     i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
     if (slot < 0) return false;
-    const MalObject *prototype = (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]);
-    const MalBuiltinMissingRow *row =
-        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(prototype, key)];
-    return row->key == key && row->prototype == prototype &&
-        row->epoch == vm->semantic_epochs.watched_objects;
+    return mal_vm_builtin_missing_from(
+        vm, (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]), key);
 }
 
 /**

@@ -865,6 +865,8 @@ MAL_RARELY_RUN void mal_intrinsics_init(MalVm *vm) {
     // a later realm must not re-enable one after an earlier realm invalidated it.
     //   - the primitive prototypes + %Object.prototype% (the chain a primitive
     //     receiver walks) — for `str.method()` / `num.method()`;
+    //   - %Function.prototype%, which every walk over the classes that one extends ends at, for
+    //     names that it is known to lack;
     //   - the namespaces Math/JSON/Reflect/Atomics and every builtin constructor —
     //     their static/namespace methods (`Math.floor`, `String.fromCharCode`,
     //     `Object.keys`, …) live in the overflow table and are otherwise re-hashed
@@ -873,6 +875,7 @@ MAL_RARELY_RUN void mal_intrinsics_init(MalVm *vm) {
     //     answers without a lookup.
     static const MalIntrinsic watched_lookup_objects[] = {
         MAL_INTRINSIC_OBJECT_PROTOTYPE,
+        MAL_INTRINSIC_FUNCTION_PROTOTYPE,
         MAL_INTRINSIC_STRING_PROTOTYPE,
         MAL_INTRINSIC_NUMBER_PROTOTYPE,
         MAL_INTRINSIC_BOOLEAN_PROTOTYPE,

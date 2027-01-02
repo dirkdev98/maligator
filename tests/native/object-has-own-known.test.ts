@@ -20,6 +20,7 @@ describe("locked exact Object.hasOwn", () => {
 			name: "object-has-own-known",
 			compiled: true,
 			outDir,
+			nativeStackRoots: "precise",
 		});
 	}, 600_000);
 

@@ -2653,7 +2653,17 @@ MalValue mal_builtin_object_has_own_property_known(MalVm *vm, MalValue receiver,
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(receiver), key);
     if (mal_object_symbol_ownership_operands(receiver, key))
         return mal_builtin_object_has_own_symbol(vm, mal_value_to_object(receiver), key);
-    return mal_vm_call_known_native(vm, mal_builtin_object_prototype_has_own_property, receiver, &key, 1);
+    if (!mal_value_is_string(key) || (receiver & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE)
+        return mal_vm_call_known_native(vm, mal_builtin_object_prototype_has_own_property, receiver, &key, 1);
+    MalValue roots[] = {receiver, key};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    const MalValue present =
+        mal_vm_call_known_native(vm, mal_builtin_object_prototype_has_own_property, receiver, &key, 1);
+    // What a function gets when something asks for it is there after the question, so a row may say so.
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_stub_note(vm, mal_value_to_object(receiver), key);
+    mal_gc_unroot(&span);
+    return present;
 }
 
 static MalValue mal_builtin_object_prototype_is_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

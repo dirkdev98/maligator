@@ -1410,6 +1410,7 @@ static void mal_poc_check_bitfields(void) {
     MalTable table;
     memset(&table, 0, sizeof table);
     table.string_keys = true;
+    table.public_symbol_keys = true;
     uint8_t table_keys;
     memcpy(&table_keys, (const byte *) &table + MAL_POC_TABLE_KEYS_OFFSET, sizeof table_keys);
     MalSymbol symbol;
@@ -1422,7 +1423,7 @@ static void mal_poc_check_bitfields(void) {
     }
     uint32_t symbol_flags;
     memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
-    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT || table_keys != MAL_POC_TABLE_NAMES ||
+    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT || table_keys != (MAL_POC_TABLE_NAMES | MAL_POC_TABLE_SYMBOLS) ||
         object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_BUILTIN_FLAGS | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
@@ -9290,11 +9291,7 @@ MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalVal
 MalValue mal_poc_has_property_in_runtime(MalVm *vm, MalValue key, MalValue object) {
     MAL_POC_HELPER_VALUES(vm, hasProperty, key, object);
     mal_poc_stress_effect(vm);
-    const MalStubAnswer answer = mal_vm_stub_find(vm, object, key);
-    if (__builtin_expect(answer == MAL_STUB_UNKNOWN, 0))
-        MAL_SCOPED_TAIL_RETURN(mal_vm_in_operator(vm, key, object));
-    MAL_PERF_COUNT(has_cache_hits);
-    return MAL_OPERATION_RESULT(mal_value_new_boolean(answer != MAL_STUB_ABSENT));
+    MAL_SCOPED_TAIL_RETURN(mal_vm_in_operator(vm, key, object));
 }
 
 MalValue mal_poc_test_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,

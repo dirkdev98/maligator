@@ -13,6 +13,7 @@ import {
 	ATOM_ROW_ATOM_OFFSET,
 	ATOM_ROW_EPOCH_OFFSET,
 	ATOM_ROW_SIZE,
+	CALLABLE_CLASS,
 	HEAP_DIRTY_OFFSET,
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
@@ -22,6 +23,11 @@ import {
 	ISOLATE_ADDITIONS_OFFSET,
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
 	KEY_SIZE,
+	MISSING_EPOCH_OFFSET,
+	MISSING_KEY_OFFSET,
+	MISSING_PROTOTYPE_OFFSET,
+	MISSING_ROWS_BITS,
+	MISSING_ROW_SIZE,
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_EXTENSIBLE_FLAG,
@@ -36,6 +42,7 @@ import {
 	PROPERTY_ROWS_BITS,
 	PROPERTY_ROWS_SPREAD,
 	PROPERTY_ROW_ABSENT,
+	PROPERTY_ROW_FUNCTION_CHAIN_OFFSET,
 	PROPERTY_ROW_INHERITED,
 	PROPERTY_ROW_KEY_OFFSET,
 	PROPERTY_ROW_PROTOTYPE_OFFSET,
@@ -47,6 +54,7 @@ import {
 	RealmVm,
 	SHAPE_ADDRESS_SHIFT,
 	STORAGE_OVERFLOW_OFFSET,
+	STORAGE_PROTOTYPE_OFFSET,
 	STRING_ATOM_BIT,
 	STRING_CLASS,
 	STRING_FLAGS_OFFSET,
@@ -54,13 +62,16 @@ import {
 	ShapeWord,
 	TABLE_COUNT_OFFSET,
 	TABLE_FLAGS_OFFSET,
+	TABLE_KEYS_OFFSET,
 	TABLE_KIND_SHIFT,
+	TABLE_NAMES,
 	TABLE_PLAIN_NUMBER,
 	TABLE_ROWS_OFFSET,
 	TABLE_ROW_SIZE,
 	TABLE_ROW_STATE_BITS,
 	TABLE_ROW_VALUE_OFFSET,
 	TABLE_STORE_FLAGS,
+	TABLE_SYMBOLS,
 	VM_ISOLATE_OFFSET,
 	VM_MARKING_OFFSET,
 	Value,
@@ -137,14 +148,17 @@ export function takeAtom(
 
 /**
  * Goes to `unknown` unless what the row at ROW says of the prototype chain of the object in
- * CELL still holds. Clobbers LOADED and TAG.
+ * CELL still holds. That of an object with a record is in the one at `storage`. Clobbers LOADED
+ * and TAG.
  */
 export function requireChainOfRow(
 	asm: Machine,
 	{ roles: { CELL, LOADED, ROW, SPARE, TAG, VM } }: SharedCodeTarget,
 	unknown: Label,
+	storage?: General,
 ): void {
-	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+	if (storage === undefined) asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+	else asm.load64(TAG, storage, STORAGE_PROTOTYPE_OFFSET);
 	asm.branch64At("ne", TAG, ROW, PROPERTY_ROW_PROTOTYPE_OFFSET, SPARE, unknown);
 	asm.load32(LOADED, ROW, PROPERTY_ROW_SLOT_OFFSET);
 	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
@@ -348,9 +362,40 @@ export function requireRoom(
 }
 
 /**
- * RET = whether the ordinary object in `object` has the name in `key`, itself or with `chain`
- * also from a prototype, and then it returns. Goes on behind this with the operands where they
- * were when only the runtime can tell.
+ * Goes to `unknown` unless the VM knows that neither the built-in prototype at `prototype` nor
+ * anything above it has the name in `key`. Clobbers LOADED, which may be `key`, T0 and TAG.
+ */
+export function requireMissing(
+	asm: Machine,
+	{
+		roles: { LOADED, SPARE, T0, TAG, VM },
+		realms,
+	}: Pick<SharedCodeTarget, "roles" | "realms">,
+	prototype: General,
+	key: General,
+	unknown: Label,
+): void {
+	const words = realms ? RealmVm : PlainVm;
+	// The hash of `mal_vm_builtin_missing_hash`.
+	asm.xorRotated64(T0, key, prototype, 1);
+	asm.xorRotated64(T0, T0, T0, 29);
+	asm.shiftRight64(T0, T0, 4);
+	asm.lowBits32(T0, T0, MISSING_ROWS_BITS);
+	asm.add64Shifted(T0, T0, T0, Math.log2(MISSING_ROW_SIZE / KEY_SIZE - 1));
+	asm.loadFar64(TAG, VM, words.missingRows);
+	asm.branchZero64(TAG, true, unknown);
+	asm.add64Shifted(T0, TAG, T0, Math.log2(KEY_SIZE));
+	asm.branch64At("ne", key, T0, MISSING_KEY_OFFSET, SPARE, unknown);
+	asm.branch64At("ne", prototype, T0, MISSING_PROTOTYPE_OFFSET, SPARE, unknown);
+	asm.loadFar64(TAG, VM, words.watchedObjectsEpoch);
+	asm.load32(LOADED, T0, MISSING_EPOCH_OFFSET);
+	asm.branch64("ne", TAG, LOADED, unknown);
+}
+
+/**
+ * RET = whether the ordinary object or function in `object` has the name in `key`, itself or
+ * with `chain` also from a prototype, and then it returns. Goes on behind this with the operands
+ * where they were when only the runtime can tell.
  */
 export function emitPresence(
 	asm: Machine,
@@ -360,36 +405,106 @@ export function emitPresence(
 ): void {
 	if (target.leavesReads === true) return;
 	const { CELL, LOADED, RET, ROW, SPARE, TAG } = target.roles;
+	const { object: ordinary } = target.realms ? RealmHeapType : HeapType;
 	const other = asm.label();
 	const miss = asm.near(other);
+	const callable = asm.label();
 	const unlisted = asm.label();
 	const unnamed = asm.label();
 	const absent = asm.label();
-	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	openShape(asm, target, false, miss);
+	const recorded = asm.label();
+	// Without a row of its own, a built-in prototype can still be known to lack the name.
+	const unknown = chain ? asm.near(unnamed) : miss;
+	const answer = (value: bigint) => {
+		asm.constant64(RET, value);
+		asm.returnFromShared();
+	};
+	/** LOADED = the storage record of a recorded object, with its heap type in the low byte of TAG. */
+	const takeStorage = () => {
+		const embedded = asm.label();
+		asm.load64(TAG, CELL, HEAP_TYPE_OFFSET);
+		asm.add64Immediate(LOADED, CELL, OBJECT_STORAGE_OFFSET);
+		asm.branchBit(
+			TAG,
+			Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET,
+			false,
+			asm.near(embedded),
+		);
+		asm.load64(LOADED, LOADED, 0);
+		asm.bind(embedded);
+	};
 	const find = asm.label();
+	const again = asm.label();
+	const filed = asm.label();
+	asm.takeClass(CELL, object, OBJECT_CLASS, asm.near(callable));
+	requireOrdinary(asm, target, miss);
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, asm.near(filed));
 	asm.bind(find);
+	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
+	asm.bind(again);
 	findPropertyRow(asm, target, key, miss);
-	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unnamed));
+	const unshaped = asm.label();
+	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unshaped));
 	asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
 	asm.branch64("ne", TAG, key, asm.near(unlisted));
-	asm.constant64(RET, Value.true);
-	asm.returnFromShared();
+	answer(Value.true);
+	// The other answers are about the shape, next to which an object can have a table.
+	const requireNoRecord = () => {
+		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
+		asm.branchBit(TAG, OBJECT_RECORDED_BIT, true, asm.near(recorded));
+	};
 	asm.bind(unlisted);
 	asm.sub64(TAG, TAG, key);
 	asm.branch64Immediate("eq", TAG, PROPERTY_ROW_ABSENT, asm.near(absent));
-	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_INHERITED, asm.near(unnamed));
+	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_INHERITED, asm.near(unshaped));
 	if (chain) {
+		requireNoRecord();
 		requireChainOfRow(asm, target, miss);
-		asm.constant64(RET, Value.true);
-		asm.returnFromShared();
+		answer(Value.true);
 	}
 	asm.bind(absent);
+	requireNoRecord();
 	// Either row says that the shape lacks the name, whatever became of the prototypes.
 	if (chain) requireChainOfRow(asm, target, miss);
-	asm.constant64(RET, Value.false);
-	asm.returnFromShared();
-	asm.bind(unnamed);
-	takeAtom(asm, target, key, find, miss);
+	answer(Value.false);
+
+	asm.bind(unshaped);
+	takeAtom(asm, target, key, again, unknown);
+	// No row says what is in a table, so the many questions about a dictionary end here.
+	asm.bind(filed);
+	takeStorage();
+	asm.load64(TAG, LOADED, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(TAG, false, unknown);
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.jump(asm.near(find));
+	asm.bind(callable);
+	asm.takeClass(CELL, object, CALLABLE_CLASS, miss);
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.jump(asm.near(find));
+
+	asm.bind(recorded);
+	const proven = asm.label();
+	takeStorage();
+	// A function can get a property when something asks for it, which only a row of one rules out.
+	asm.lowBits32(TAG, TAG, 8);
+	asm.branch32Immediate("eq", TAG, ordinary, asm.near(proven));
+	asm.branchByteAt(ROW, PROPERTY_ROW_FUNCTION_CHAIN_OFFSET, false, miss);
+	asm.load64(TAG, LOADED, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(TAG, true, asm.near(proven));
+	asm.load8(TAG, TAG, TABLE_KEYS_OFFSET);
+	asm.branchTest32(TAG, TABLE_NAMES, true, unknown);
+	asm.branchTest32(TAG, TABLE_SYMBOLS, true, unknown);
+	asm.bind(proven);
+	if (chain) {
+		requireChainOfRow(asm, target, miss, LOADED);
+		asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
+		asm.sub64(TAG, TAG, key);
+		asm.booleanImmediate(RET, "eq", 64, TAG, PROPERTY_ROW_INHERITED, LOADED);
+		asm.returnFromShared();
+		asm.bind(unnamed);
+		requireMissing(asm, target, CELL, key, miss);
+	}
+	answer(Value.false);
 	asm.bind(other);
 }

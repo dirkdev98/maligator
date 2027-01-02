@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 195;
+export const PACK_ABI_VERSION = 196;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -841,11 +841,12 @@ export const TABLE_AS_MADE_OFFSET = 39;
 export const TABLE_FLAGS_OFFSET = 36;
 export const TABLE_STORE_FLAGS = 0xff0000ff;
 /**
- * `MalTable`'s byte with a flag for each kind of key that it ever had a row for, and the one
- * for strings, without which all names of its object are in the shape.
+ * `MalTable`'s byte with a flag for each kind of key that it ever had a row for: that of strings
+ * and that of public symbols, without which all such names of its object are in the shape.
  */
 export const TABLE_KEYS_OFFSET = 37;
 export const TABLE_NAMES = 1;
+export const TABLE_SYMBOLS = 4;
 /** `MalTable`'s u32 count of rows, and where those are. */
 export const TABLE_COUNT_OFFSET = 24;
 export const TABLE_ROWS_OFFSET = 48;
@@ -1008,6 +1009,8 @@ export const PROPERTY_ROW_SIZE = 32;
 export const PROPERTY_ROW_KEY_OFFSET = 8;
 export const PROPERTY_ROW_PROTOTYPE_OFFSET = 16;
 export const PROPERTY_ROW_SLOT_OFFSET = 24;
+/** Whether a row without a slot also holds for a function of that shape. */
+export const PROPERTY_ROW_FUNCTION_CHAIN_OFFSET = 29;
 export const PROPERTY_ROW_STORABLE_OFFSET = 30;
 export const PROPERTY_ROW_ABSENT = 1;
 export const PROPERTY_ROW_INHERITED = 2;

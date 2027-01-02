@@ -1469,14 +1469,24 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
     return vm->inherited_property_stub;
 }
 
-static MalBuiltinMissingRow *mal_vm_builtin_missing_rows(MalVm *vm) {
-    if (vm->builtin_missing_rows == nullptr)
-        vm->builtin_missing_rows = calloc(MAL_BUILTIN_MISSING_ROW_COUNT, sizeof(MalBuiltinMissingRow));
-    return vm->builtin_missing_rows;
+/** Notes that `key`, which a row may know by its address, is on nothing from `start` up, if that is so. */
+static void mal_vm_note_missing_from(MalVm *vm, const MalObject *start, MalValue key, MalKey query) {
+    if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects)) return;
+    // Every object on the chain is watched, so any later change to it, including a
+    // reparent, advances the epoch the row records.
+    for (const MalObject *prototype = start; prototype != nullptr; prototype = mal_object_prototype(prototype))
+        if (!prototype->watched_method_proto || mal_object_get_own(prototype, query).present) return;
+    if (vm->builtin_missing_rows == nullptr) {
+        vm->builtin_missing_rows =
+            calloc(MAL_BUILTIN_MISSING_ROW_COUNT, sizeof(MalBuiltinMissingRow));
+        if (vm->builtin_missing_rows == nullptr) return;
+    }
+    vm->builtin_missing_rows[mal_vm_builtin_missing_hash(start, key)] = (MalBuiltinMissingRow) {
+        .key = key, .prototype = start, .watched_epoch = (u32) vm->semantic_epochs.watched_objects,
+    };
 }
 
 void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
-    if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects)) return;
     const i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
     if (slot < 0) return;
     MalKey query;
@@ -1498,20 +1508,7 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
                 mal_string_equals_ascii(mal_value_to_string(key), "lastIndex")) ||
             mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key))) return;
     }
-    // Every object on the chain is watched, so any later change to it, including a
-    // reparent, advances the epoch the row records.
-    for (const MalObject *prototype = mal_value_to_object(vm->intrinsics[slot]);
-         prototype != nullptr; prototype = mal_object_prototype(prototype)) {
-        if (!prototype->watched_method_proto || mal_object_get_own(prototype, query).present) {
-            return;
-        }
-    }
-    MalBuiltinMissingRow *rows = mal_vm_builtin_missing_rows(vm);
-    if (rows == nullptr) return;
-    const MalObject *start = (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]);
-    rows[mal_vm_builtin_missing_hash(start, key)] = (MalBuiltinMissingRow) {
-        .key = key, .prototype = start, .epoch = (u32) vm->semantic_epochs.watched_objects,
-    };
+    mal_vm_note_missing_from(vm, mal_value_to_object(vm->intrinsics[slot]), key, query);
 }
 
 /**
@@ -2809,42 +2806,44 @@ __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *obje
     const u64 epoch = mal_prototype_chain_epoch;
     if (!mal_vm_epoch_row_fillable(epoch)) return;
     MalStubAnswer answer = mal_vm_plain_chain_answer(object, key, function);
-    if (answer == MAL_STUB_UNKNOWN) return;
+    if (answer == MAL_STUB_UNKNOWN) {
+        // A walk over the prototypes of a class ends at built-in ones, whose names are in tables.
+        if (object->watched_method_proto) mal_vm_note_missing_from(vm, object, key_value, key);
+        return;
+    }
     mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key_value)] = (MalPropertyStubEntry) {
         .shape = shape, .key = key_value + answer, .prototype = mal_object_prototype(object),
         .epoch = (u32) epoch, .function_chain = function,
     };
 }
 
-/**
- * A walk up from a class ends at built-in prototypes. Their names are in tables, which no layout tells
- * about, so the rows by layout can't answer for them. `Function.prototype` isn't watched, so that
- * these rows go by the epoch of all prototypes. Their key differs from the one of a read.
- */
-static bool mal_vm_ends_class_chain(const MalVm *vm, const MalObject *object) {
-    return object->is_prototype && (object->watched_method_proto ||
-        mal_vm_is_intrinsic(vm, object, MAL_INTRINSIC_FUNCTION_PROTOTYPE));
+/** What the rows that `mal_vm_stub_note` fills say of `key` on `object`, if it makes one for such an object. */
+static inline MalStubAnswer mal_vm_known_presence(const MalVm *vm, MalValue object_value, MalValue key) {
+    if (vm->property_stub == nullptr || !mal_vm_has_own_slots(object_value)) return MAL_STUB_UNKNOWN;
+    const bool callable = (object_value & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE;
+    const MalObject *object = mal_value_to_object(object_value);
+    if (!mal_value_is_symbol(key) && !callable && object->header.type != MAL_HEAP_OBJECT) return MAL_STUB_UNKNOWN;
+    const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key)];
+    const MalStubAnswer answer = mal_vm_stub_answer(vm, object, key, row);
+    if (answer == MAL_STUB_UNKNOWN)
+        return mal_vm_builtin_missing_from(vm, object, key) ? MAL_STUB_ABSENT : MAL_STUB_UNKNOWN;
+    return answer == MAL_STUB_OWN || !callable || row->function_chain ? answer : MAL_STUB_UNKNOWN;
 }
 
-static bool mal_vm_class_end_lacks(const MalVm *vm, const MalObject *object, MalValue symbol) {
-    if (vm->builtin_missing_rows == nullptr) return false;
-    const MalBuiltinMissingRow *row = &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(object, symbol)];
-    return row->key == symbol + MAL_STUB_ABSENT && row->prototype == object &&
-        row->epoch == vm->isolate->prototype_chain_epoch;
-}
-
-/** Notes that a lookup of the symbol, which a row may know by its address, went through all of the chain. */
-static void mal_vm_note_class_end_lacks(MalVm *vm, const MalObject *object, MalValue symbol) {
-    const u64 epoch = vm->isolate->prototype_chain_epoch;
-    if (!mal_vm_epoch_row_fillable(epoch) || !mal_symbol_stays(mal_value_to_symbol(symbol))) return;
-    for (const MalObject *link = object; link != nullptr; link = mal_object_prototype(link))
-        if (!link->watched_method_proto && link->header.type != MAL_HEAP_OBJECT &&
-            !mal_stub_function_type(link->header.type)) return;
-    MalBuiltinMissingRow *rows = mal_vm_builtin_missing_rows(vm);
-    if (rows == nullptr) return;
-    rows[mal_vm_builtin_missing_hash(object, symbol)] = (MalBuiltinMissingRow) {
-        .key = symbol + MAL_STUB_ABSENT, .prototype = object, .epoch = (u32) epoch,
-    };
+static __attribute__((noinline)) MalValue mal_vm_in_operator_full(MalVm *vm, MalValue left, MalValue right) {
+    MalValue roots[] = {right, left};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalKey key;
+    bool present = false;
+    if (mal_vm_to_property_query(vm, left, &key)) {
+        roots[1] = key.value;
+        present = mal_vm_has_property(vm, right, key);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_stub_note(vm, mal_value_to_object(right), left);
+    }
+    mal_gc_unroot(&span);
+    return mal_value_new_boolean(present);
 }
 
 MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
@@ -2857,36 +2856,10 @@ MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
         mal_error_throw_in(vm, left, right);
         return mal_value_new_undefined();
     }
-    const MalObject *object = mal_value_to_object(right);
-    const bool class_end = mal_value_is_symbol(left) && mal_vm_ends_class_chain(vm, object);
-    if (class_end && mal_vm_class_end_lacks(vm, object, left)) {
-        MAL_PERF_COUNT(has_cache_hits);
-        return mal_value_new_boolean(false);
-    }
-    if (mal_value_is_symbol(left) && vm->property_stub != nullptr &&
-        mal_vm_has_own_slots(right)) {
-        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), left)];
-        MalStubAnswer answer = mal_vm_stub_answer(vm, object, left, row);
-        if (answer != MAL_STUB_UNKNOWN) {
-            MAL_PERF_COUNT(has_cache_hits);
-            return mal_value_new_boolean(answer != MAL_STUB_ABSENT);
-        }
-    }
-    MalValue roots[] = {right, left};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    MalKey key;
-    bool present = false;
-    if (mal_vm_to_property_query(vm, left, &key)) {
-        roots[1] = key.value;
-        present = mal_vm_has_property(vm, right, key);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            if (class_end && !present) mal_vm_note_class_end_lacks(vm, object, left);
-            else mal_vm_stub_note(vm, object, left);
-        }
-    }
-    mal_gc_unroot(&span);
-    return mal_value_new_boolean(present);
+    const MalStubAnswer answer = mal_vm_known_presence(vm, right, left);
+    if (answer == MAL_STUB_UNKNOWN) return mal_vm_in_operator_full(vm, left, right);
+    MAL_PERF_COUNT(has_cache_hits);
+    return mal_value_new_boolean(answer != MAL_STUB_ABSENT);
 }
 
 // Out of line so that the operations above it neither guard nor save registers for its roots.

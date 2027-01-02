@@ -1030,8 +1030,8 @@ typedef struct MalVm {
 
     /**
      * Static names that no property on a builtin prototype chain answers, by the
-     * prototype where the chain starts. A row holds while the epoch it records is
-     * current: for a read the one of the watched objects, for `in` the one of all prototypes.
+     * prototype where the chain starts. A row holds while the watched-objects epoch
+     * it records is current, since every change to a watched prototype advances it.
      */
     struct MalBuiltinMissingRow *builtin_missing_rows;
 

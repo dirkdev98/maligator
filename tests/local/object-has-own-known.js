@@ -142,6 +142,21 @@ for (let round = 0; round < 2; round++) {
 	delete Inheriting[label];
 	ok("symbol that a class loses", ask(Inheriting, label) === "nnnnnnnn");
 }
+
+// Names of classes, which a store or a delete can change after a question.
+class Named {
+	static own = 1;
+}
+class Renamed extends Named {}
+for (let round = 0; round < 2; round++) {
+	ok("name of a class", ask(Named, "own") === "yyyyyyyy");
+	ok("name that a class inherits", ask(Renamed, "own") === "nnnnnnnn");
+	ok("prototype of a class", ask(Renamed, "prototype") === "yyyyyyyy");
+	Renamed.own = 2;
+	ok("name that a class gets", ask(Renamed, "own") === "yyyyyyyy");
+	delete Renamed.own;
+	ok("name that a class loses", ask(Renamed, "own") === "nnnnnnnn");
+}
 ok("well-known symbol", ask(Function.prototype, Symbol.hasInstance) === "yyyyyyyy");
 ok("inherited well-known symbol", ask(Labelled, Symbol.hasInstance) === "nnnnnnnn");
 

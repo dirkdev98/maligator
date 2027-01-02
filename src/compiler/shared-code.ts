@@ -92,11 +92,6 @@ import {
 	LITERAL_ROOMY_HEADER_OFFSET,
 	LITERAL_ROOMY_SIZE_OFFSET,
 	LITERAL_ROOM_SLOTS_OFFSET,
-	MISSING_EPOCH_OFFSET,
-	MISSING_KEY_OFFSET,
-	MISSING_PROTOTYPE_OFFSET,
-	MISSING_ROWS_BITS,
-	MISSING_ROW_SIZE,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
@@ -184,6 +179,7 @@ import type { General, Label, Machine, Roles } from "./machine.ts";
 import {
 	findPropertyRow,
 	requireChainOfRow,
+	requireMissing,
 	requireNumberedRow,
 	requireOrdinary,
 	requireRoom,
@@ -946,20 +942,7 @@ function emitBuiltinRead(
 
 	asm.bind(absent);
 	asm.load64(LOADED, site, SITE_KEY_OFFSET);
-	// The hash of `mal_vm_builtin_missing_hash`.
-	asm.xorRotated64(T0, LOADED, prototype, 1);
-	asm.xorRotated64(T0, T0, T0, 29);
-	asm.shiftRight64(T0, T0, 4);
-	asm.lowBits32(T0, T0, MISSING_ROWS_BITS);
-	asm.add64Shifted(T0, T0, T0, Math.log2(MISSING_ROW_SIZE / KEY_SIZE - 1));
-	asm.loadFar64(TAG, VM, vm.missingRows);
-	asm.branchZero64(TAG, true, miss);
-	asm.add64Shifted(T0, TAG, T0, Math.log2(KEY_SIZE));
-	asm.branch64At("ne", LOADED, T0, MISSING_KEY_OFFSET, SPARE, miss);
-	asm.branch64At("ne", prototype, T0, MISSING_PROTOTYPE_OFFSET, SPARE, miss);
-	asm.loadFar64(TAG, VM, vm.watchedObjectsEpoch);
-	asm.load32(LOADED, T0, MISSING_EPOCH_OFFSET);
-	asm.branch64("ne", TAG, LOADED, miss);
+	requireMissing(asm, { roles, realms }, prototype, LOADED, miss);
 	asm.constant64(RET, Value.undefined);
 	asm.returnFromShared();
 }

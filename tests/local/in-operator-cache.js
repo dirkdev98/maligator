@@ -10,16 +10,22 @@ function knownOperators(value) {
 	return found.join("|");
 }
 const condition = JSON.parse('{"gte":500}');
+class Condition {
+	static gte = 500;
+}
 const repeatedCalls = 2000;
 let repeated = "";
+let repeatedOnClass = "";
 const kind = Symbol.for("kind");
 const chainEnds = [Function.prototype, Object.prototype];
 for (let i = 0; i < repeatedCalls; i++) {
 	repeated = knownOperators(condition);
+	repeatedOnClass = knownOperators(Condition);
 	for (const end of chainEnds) if (kind in end) repeated += "|kind";
 }
 record("repeated", repeated);
-record("repeatedMisses", repeatedCalls * (OPERATORS.length - 1 + chainEnds.length));
+record("repeatedOnClass", repeatedOnClass);
+record("repeatedMisses", repeatedCalls * (2 * (OPERATORS.length - 1) + chainEnds.length));
 
 function has(object, key) {
 	return key in object;
@@ -80,6 +86,48 @@ record("kindAboveFunctions", warm(Function.prototype, kind));
 Object.setPrototypeOf(Labelled.prototype, null);
 record("kindGoneAboveFunctions", warm(Function.prototype, kind));
 Object.setPrototypeOf(Function.prototype, Object.prototype);
+
+class Column {
+	static shared = 1;
+}
+class TextColumn extends Column {
+	static own = 1;
+}
+const columnNames = ["own", "shared", "toString", "extra", "prototype", "name"];
+const describeColumn = () => columnNames.map((name) => warm(TextColumn, name)).join();
+record("classKeys", describeColumn());
+Column.extra = 1;
+record("classKeysAfterParentAdd", describeColumn());
+delete Column.shared;
+record("classKeysAfterParentDelete", describeColumn());
+delete TextColumn.own;
+delete TextColumn.name;
+record("classKeysAfterOwnDelete", describeColumn());
+Object.setPrototypeOf(TextColumn, null);
+record("classKeysAfterReparent", describeColumn());
+
+function legacy() {}
+const functionNames = ["prototype", "caller", "arguments", "length", "name", "late"];
+for (const [label, target] of Object.entries({
+	sloppyFunction: legacy,
+	arrow: () => {},
+	bound: legacy.bind(null),
+	native: Math.max,
+	constructor: Map,
+	functionPrototype: Function.prototype,
+	objectPrototype: Object.prototype,
+})) {
+	const describe = () => functionNames.map((name) => warm(target, name)).join();
+	record(`${label}Keys`, describe());
+	Object.prototype.late = 1;
+	record(`${label}KeysAfterAdd`, describe());
+	delete Object.prototype.late;
+	record(`${label}KeysAfterDelete`, describe());
+}
+Function.prototype.late = 1;
+record("functionPrototypeOwnKey", warm(Function.prototype, "late"));
+delete Function.prototype.late;
+record("functionPrototypeWithoutKey", warm(Function.prototype, "late"));
 
 const reparented = { own: 1 };
 record("beforeReparent", warm(reparented, "special"));
