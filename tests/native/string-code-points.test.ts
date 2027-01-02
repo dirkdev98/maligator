@@ -23,13 +23,14 @@ describe("String iterator code points", () => {
 			fixture,
 			name: "string-code-points",
 			outDir,
+			nativeStackRoots: "precise",
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 		}));
 		expected = nodeReferenceOutput([fixture]);
 	});
 
 	it.each(["compiled", "interpreted"] as const)(
-		"preserves UTF-16, fallthrough, escaping observations and patched protocols in %s mode",
+		"preserves string iteration semantics in %s mode",
 		(mode) => {
 			const binary = mode === "compiled" ? compiled : interpreted;
 			for (const stress of [{}, STRESS_ENV])

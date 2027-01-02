@@ -216,6 +216,11 @@ bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out)
 bool mal_vm_builtin_iterator_size_hint(
     const MalIteratorRecord *record, usize *size_out);
 
+// A primitive String with the intrinsic protocol and one code unit per value.
+MalArrayObject *mal_vm_array_from_latin1_string(MalVm *vm, MalValue source);
+/** The caller roots the destination and primitive source across cache fills. */
+bool mal_vm_append_latin1_string_values(MalVm *vm, MalArrayObject *array, MalValue source);
+
 // With no mapper or custom output, no user code can observe the cursor between
 // elements. Mark it exhausted before releasing the storage pin.
 bool mal_vm_iterator_drain_collection_scalars(

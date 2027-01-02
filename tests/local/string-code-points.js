@@ -45,6 +45,22 @@ function scan(text, observe = false) {
 	return parts;
 }
 
+function materializations(text) {
+	return [["before", ...text, "after"], Array.from(text)];
+}
+
+const latin1 = String.fromCharCode(...Array.from({ length: 256 }, (_, unit) => unit));
+rows.push(materializations(latin1), materializations(latin1.slice(3, -3)));
+const left = latin1.repeat(5);
+const right = "½éã".repeat(233);
+rows.push(materializations(left + right));
+rows.push(materializations(left + "\ud83d" + "\ude00" + right));
+rows.push(materializations(""));
+
+class FromArray extends Array {}
+const mapped = FromArray.from("é½", (unit) => unit.toUpperCase());
+rows.push(mapped instanceof FromArray, mapped);
+
 for (const text of [
 	"",
 	"name",
@@ -115,7 +131,7 @@ String.prototype[Symbol.iterator] = function () {
 	return ["x", "😀", "\\", ".", 2, { toString: () => "object" }][Symbol.iterator]();
 };
 try {
-	rows.push(scan("patched"), iteratorCalls);
+	rows.push(scan("patched"), materializations("patched"), iteratorCalls);
 } finally {
 	String.prototype[Symbol.iterator] = originalIterator;
 }
@@ -128,7 +144,7 @@ iteratorPrototype.next = function () {
 	return result;
 };
 try {
-	rows.push(scan("a.b"), nextCalls);
+	rows.push(scan("a.b"), materializations("a.b"), nextCalls);
 } finally {
 	iteratorPrototype.next = originalNext;
 }

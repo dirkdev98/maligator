@@ -983,6 +983,11 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         return mal_value_new_undefined();
     }
 
+    if (plain_mode && mal_value_is_undefined(map_fn) && mal_value_is_string(source)) {
+        MalArrayObject *copy = mal_vm_array_from_latin1_string(vm, source);
+        if (copy != nullptr) return mal_value_from_array_object(copy);
+    }
+
     if (plain_mode && mal_value_is_undefined(map_fn) && mal_value_is_set_object(source) &&
         mal_vm_collection_iteration_intact(vm) &&
         mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]) &&

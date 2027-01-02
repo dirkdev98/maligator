@@ -6515,6 +6515,11 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
     MalValue roots[4] = {array, iterable, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
+    if (mal_value_is_string(iterable) &&
+        mal_vm_append_latin1_string_values(vm, mal_value_to_array_object(array), iterable)) {
+        mal_gc_unroot(&span);
+        return;
+    }
     MalIteratorRecord *record = (MalIteratorRecord *) &roots[1];
     MalDeferredValuesCursor cursor;
     if (mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor)) {

@@ -1402,6 +1402,87 @@ static bool mal_vm_collection_drain_reserve(MalArrayObject *array, usize count) 
     return mal_array_object_dense_reserve(array, start + (u32) count);
 }
 
+// Only primitive strings admitted by the iteration protector can skip the protocol.
+static const MalString *mal_vm_latin1_iterator_string(MalVm *vm, MalValue source) {
+    if (!mal_vm_string_iteration_intact(vm)) return nullptr;
+    const MalString *string = mal_value_to_string(source);
+    if (string->length == 0 || string->latin1 ||
+        (string->storage == MAL_STRING_STORAGE_DEPENDENT && string->parent->latin1)) return string;
+    return nullptr;
+}
+
+static inline __attribute__((always_inline)) void mal_vm_latin1_iterator_values(
+    MalVm *vm, MalArrayObject *array, MalValue *out, MalStringSegment segment
+) {
+    for (usize index = 0; index < segment.length; index++) {
+        // A leaf widened after a rope recorded its encoding still contains Latin-1 text.
+        u8 unit = (u8) mal_string_segment_code_unit_at(&segment, index);
+        MalString *character = vm->code_unit_strings[unit];
+        if (character == nullptr) character = mal_intrinsic_code_unit(vm, unit);
+        MalValue value = mal_value_from_string(character);
+        out[index] = value;
+        mal_perf_array_element_write(array, value);
+    }
+}
+
+static __attribute__((noinline)) void mal_vm_latin1_iterator_rope_values(
+    MalVm *vm, MalArrayObject *array, MalValue *out, const MalString *string
+) {
+    MalStringIterator iterator;
+    MalStringSegment segment;
+    mal_string_iterator_init(&iterator, string, 0, string->length);
+    while (mal_string_iterator_next(&iterator, &segment)) {
+        mal_vm_latin1_iterator_values(vm, array, out, segment);
+        out += segment.length;
+    }
+    mal_string_iterator_dispose(&iterator);
+}
+
+static void mal_vm_latin1_iterator_fill(
+    MalVm *vm, MalArrayObject *array, const MalString *string
+) {
+    u32 count = string->length;
+    if (count == 0) return;
+    u32 start = array->dense_count;
+    MalValue *out = array->elements + start;
+    const u8 *units = mal_string_contiguous_latin1(string);
+    // Each cached unit is a permanent atom root, including units filled by a cache miss
+    // while the result's tail is still unpublished. Neither call reenters JavaScript.
+    if (units != nullptr) {
+        mal_vm_latin1_iterator_values(vm, array, out,
+            (MalStringSegment) {.latin1 = true, .length = count, .latin1_units = units});
+    } else {
+        mal_vm_latin1_iterator_rope_values(vm, array, out, string);
+    }
+    array->dense_pointer_free = false;
+    array->dense_count = start + count;
+    array->length = start + count;
+    mal_gc_remember_if_old(&array->object.header);
+    mal_perf_collection_mutation(array);
+}
+
+bool mal_vm_append_latin1_string_values(MalVm *vm, MalArrayObject *array, MalValue source) {
+    const MalString *string = mal_vm_latin1_iterator_string(vm, source);
+    if (string == nullptr || !mal_vm_collection_drain_reserve(array, string->length)) return false;
+    mal_vm_latin1_iterator_fill(vm, array, string);
+    return true;
+}
+
+MalArrayObject *mal_vm_array_from_latin1_string(MalVm *vm, MalValue source) {
+    const MalString *string = mal_vm_latin1_iterator_string(vm, source);
+    if (string == nullptr || string->length > MAL_ARRAY_DENSE_MAX) return nullptr;
+
+    MalValue roots[] = {source, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    MalArrayObject *array = mal_array_object_new_reserved(&vm->heap, prototype, string->length);
+    roots[1] = mal_value_from_array_object(array);
+    mal_vm_latin1_iterator_fill(vm, array, string);
+    mal_gc_unroot(&span);
+    return array;
+}
+
 static inline __attribute__((always_inline)) void mal_vm_typed_array_read_all(
     MalValue *out, const byte *data, usize count, MalTypedArrayKind kind
 ) {
