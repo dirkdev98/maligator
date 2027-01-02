@@ -45,6 +45,22 @@ it("matches Node's Buffer encoding names, aliases, errors and defaults", () => {
 	expect(runToStdout(pair.interpreted)).toBe(expected);
 });
 
+it("constructs Buffer static functions with ordinary function semantics", () => {
+	const fixture = "tests/local/node-buffer-constructors.mjs";
+	const expected = nodeReferenceOutput([fixture]);
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "node-buffer-constructors",
+		outDir,
+		nativeStackRoots: "precise",
+		config: resolveBuildConfig({
+			engine: { primordials: "locked", eval: false, realms: false },
+		}),
+	});
+	for (const binary of [pair.compiled, pair.interpreted])
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});
+
 describe("global Buffer and node:buffer", () => {
 	let esmCompiled: string;
 	let esmInterpreted: string;

@@ -3450,6 +3450,31 @@ MalCompletion mal_vm_construct_direct(
         vm, expected_function_index, callee, args, arg_count, callee);
 }
 
+static inline MalValue mal_vm_invoke_native_constructor(
+    MalVm *vm, MalNativeFunctionObject *function, MalValue callee, MalValue new_target,
+    const MalValue *args, i32 arg_count
+) {
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(vm, &roots, MAL_VALUE_UNDEFINED, new_target, callee, args, arg_count);
+    bool ordinary = function->ordinary_constructor;
+    MalValue receiver = MAL_VALUE_UNDEFINED;
+    if (ordinary) {
+        receiver = mal_vm_op_create_base_construct_receiver(vm, new_target, 0);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            mal_gc_callee_roots_end(vm, &roots);
+            return MAL_VALUE_UNDEFINED;
+        }
+        roots.receiver_slots[0] = receiver;
+    }
+    MalNativeFunctionCallback callback = mal_native_function_object_callback(function);
+    vm->gc_native_frames++;
+    MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
+        callback(vm, receiver, args, arg_count, new_target, callee));
+    vm->gc_native_frames--;
+    mal_gc_callee_roots_end(vm, &roots);
+    return ordinary ? mal_vm_compiled_construct_result(value, receiver) : value;
+}
+
 // [[Construct]] for every callee but a native constructing itself: proxies, bound
 // functions, other new.targets and script functions. Out of line, so its argument
 // buffer and roots put no stack guard or frame on the native fast path.
@@ -3503,18 +3528,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 #endif
 
     if (mal_value_is_native_function_object(resolution.callee)) {
-        // Native constructors allocate their own this; new_target signals construct.
-        MalNativeFunctionObject *native_function =
-            mal_value_to_native_function_object(resolution.callee);
-        MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
-        MalCalleeRoots ncr;
-        mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), effective_new_target,
-                                  resolution.callee, resolution.args, resolution.arg_count);
-        vm->gc_native_frames++;
-        MalValue value = MAL_OPERATION_NATIVE_CALL(vm, resolution.callee,
-            callback(vm, mal_value_new_undefined(), resolution.args, resolution.arg_count, effective_new_target, resolution.callee));
-        vm->gc_native_frames--;
-        mal_gc_callee_roots_end(vm, &ncr);
+        MalNativeFunctionObject *native_function = mal_value_to_native_function_object(resolution.callee);
+        MalValue value = mal_vm_invoke_native_constructor(vm, native_function,
+            resolution.callee, effective_new_target, resolution.args, resolution.arg_count);
         MalValue native_roots[] = {value, effective_new_target, resolution.callee};
         MalRootSpan native_root;
         mal_gc_root(&native_root, native_roots, countof(native_roots));
@@ -3658,14 +3674,7 @@ static __attribute__((noinline)) MalValue mal_vm_construct_native_self_callback(
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
-    MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), callee, callee, args, arg_count);
-    vm->gc_native_frames++;
-    MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
-        callback(vm, mal_value_new_undefined(), args, arg_count, callee, callee));
-    vm->gc_native_frames--;
-    mal_gc_callee_roots_end(vm, &ncr);
+    MalValue value = mal_vm_invoke_native_constructor(vm, native_function, callee, callee, args, arg_count);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif

@@ -91,6 +91,7 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
     function->callback = callback;
     function->is_constructor = false;
     function->handles_new_target_prototype = false;
+    function->ordinary_constructor = false;
     function->is_async = false;
     function->has_getter_leaf = false;
     function->has_direct = false;
@@ -306,6 +307,12 @@ void mal_native_function_object_set_forwards(MalNativeFunctionObject *function, 
 
 void mal_native_function_object_set_constructor(MalNativeFunctionObject *function) {
     function->is_constructor = true;
+}
+
+void mal_native_function_object_set_ordinary_constructor(MalNativeFunctionObject *function) {
+    function->is_constructor = true;
+    function->ordinary_constructor = true;
+    function->handles_new_target_prototype = true;
 }
 
 bool mal_native_function_object_is_async(const MalNativeFunctionObject *function) {

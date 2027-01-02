@@ -727,15 +727,7 @@ bool mal_node_buffer_encoding_is_known(MalValue encoding) {
 static MalValue mal_buffer_is_encoding(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) receiver; (void) callee;
-    if (!mal_value_is_undefined(new_target)) {
-        MalObject *prototype;
-        if (!mal_vm_get_prototype_from_constructor(
-                vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
-            return mal_value_new_undefined();
-        }
-        return mal_value_from_object(mal_object_new(&vm->heap, prototype));
-    }
+    (void) vm; (void) receiver; (void) new_target; (void) callee;
     return mal_value_new_boolean(argc > 0 && mal_node_buffer_encoding_is_known(args[0]));
 }
 
@@ -932,13 +924,7 @@ static MalValue mal_buffer_copy_bytes_from(
     MalValue new_target, MalValue callee
 ) {
     (void) receiver;
-    if (!mal_value_is_undefined(new_target)) {
-        MalObject *prototype;
-        if (!mal_vm_get_prototype_from_constructor(
-                vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
-            return mal_value_new_undefined();
-        }
-    }
+    (void) new_target;
     MalValue roots[] = {
         argc > 0 ? args[0] : mal_value_new_undefined(),
         mal_value_new_undefined(),
@@ -2946,24 +2932,27 @@ static void mal_buffer_define_method(
     mal_gc_unroot(&root);
 }
 
-static void mal_buffer_define_regular_method(
-    MalVm *vm, MalObject *object, const byte *name, i32 length,
-    MalNativeFunctionCallback callback, MalValue buffer_prototype
+static void mal_buffer_define_regular_function(
+    MalVm *vm, MalObject *object, const byte *name, MalNativeFunctionObject *function
 ) {
-    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue roots[] = {mal_value_from_native_function_object(function), MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalNativeFunctionObject *function = mal_buffer_method(vm, name, length, callback, buffer_prototype);
-    roots[0] = mal_value_from_native_function_object(function);
-    mal_native_function_object_set_constructor(function);
-    mal_native_function_object_set_handles_new_target_prototype(function);
+    mal_native_function_object_set_ordinary_constructor(function);
     roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
     mal_intrinsic_define_data(vm, (MalObject *) function, "prototype", roots[1], MAL_PROPERTY_WRITABLE);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), "constructor", roots[0],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_intrinsic_define_data(vm, object, name, roots[0],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, object, name, roots[0], MAL_BUFFER_VISIBLE);
     mal_gc_unroot(&root);
+}
+
+static void mal_buffer_define_regular_method(
+    MalVm *vm, MalObject *object, const byte *name, i32 length,
+    MalNativeFunctionCallback callback, MalValue buffer_prototype
+) {
+    mal_buffer_define_regular_function(vm, object, name,
+        mal_buffer_method(vm, name, length, callback, buffer_prototype));
 }
 
 static void mal_buffer_define_slot_method_direct(
@@ -3024,23 +3013,22 @@ void mal_node_buffer_ensure(MalVm *vm) {
         (MalObject *) constructor,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR]));
 
-    mal_buffer_define_method(vm, (MalObject *) constructor, "from", 1, mal_buffer_from, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "alloc", 1, mal_buffer_alloc, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "allocUnsafe", 1,
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "from", 1, mal_buffer_from, roots[0]);
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "alloc", 1, mal_buffer_alloc, roots[0]);
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "allocUnsafe", 1,
                              mal_buffer_alloc_unsafe, roots[0]);
-    mal_intrinsic_define_data(vm, (MalObject *) constructor, "isBuffer",
-        mal_value_from_native_function_object(mal_intrinsic_direct_function(
-            vm, mal_intrinsic_ascii(vm, "isBuffer"), 1, mal_buffer_is_buffer, mal_buffer_direct_is_buffer)),
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_buffer_define_regular_function(vm, (MalObject *) constructor, "isBuffer",
+        mal_intrinsic_direct_function(vm, mal_intrinsic_ascii(vm, "isBuffer"), 1,
+            mal_buffer_is_buffer, mal_buffer_direct_is_buffer));
     mal_buffer_define_regular_method(vm, (MalObject *) constructor, "isEncoding", 1,
                                     mal_buffer_is_encoding, roots[0]);
     mal_buffer_define_regular_method(vm, (MalObject *) constructor, "copyBytesFrom", 3,
                                     mal_buffer_copy_bytes_from, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "byteLength", 1,
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "byteLength", 1,
                              mal_buffer_byte_length, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "concat", 1, mal_buffer_concat,
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "concat", 1, mal_buffer_concat,
                              roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "compare", 2, mal_buffer_compare,
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "compare", 2, mal_buffer_compare,
                              roots[0]);
 
     mal_buffer_define_method(vm, prototype, "toString", 0, mal_buffer_to_string, roots[0]);
@@ -3141,7 +3129,7 @@ void mal_node_buffer_ensure(MalVm *vm) {
         (const byte *) "get", 0, mal_buffer_offset_getter, nullptr, 0, nullptr,
         MAL_PROPERTY_ENUMERABLE);
     mal_buffer_define_method(vm, (MalObject *) constructor, "of", 0, mal_buffer_of, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "allocUnsafeSlow", 1,
+    mal_buffer_define_regular_method(vm, (MalObject *) constructor, "allocUnsafeSlow", 1,
                              mal_buffer_alloc_unsafe, roots[0]);
     mal_intrinsic_define_data(vm, (MalObject *) constructor, "poolSize", mal_value_from_i32(65536),
         MAL_BUFFER_VISIBLE);

@@ -243,12 +243,12 @@ typedef struct MalNativeFunctionObject {
     bool forwards;
 
     /**
-     * Whether the constructor callback itself performed
-     * OrdinaryCreateFromConstructor using new.target. Such callbacks must not
-     * have the generic native-construct seam repeat the observable prototype
-     * lookup after they return.
+     * Whether construction already accounted for new.target. The native result
+     * then keeps its own prototype.
      */
     bool handles_new_target_prototype : 1;
+    /** The dispatcher creates the receiver and uses it when the callback returns a primitive. */
+    bool ordinary_constructor : 1;
     bool is_async : 1;
     bool has_getter_leaf : 1;
     bool slots_inline : 1;
@@ -472,6 +472,7 @@ bool mal_native_function_object_is_constructor(const MalNativeFunctionObject *fu
  * Flag the native function as a constructor (implements [[Construct]]).
  */
 void mal_native_function_object_set_constructor(MalNativeFunctionObject *function);
+void mal_native_function_object_set_ordinary_constructor(MalNativeFunctionObject *function);
 
 /**
  * The runtime runs what the function calls, as `call` and `apply` do, instead of its callback.
