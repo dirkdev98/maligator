@@ -136,6 +136,78 @@ for (const [name, first, step] of [
 	check(`${name} number keys after most are gone`, same(numbered));
 }
 
+// A number that a program spells out names the same property as the number itself.
+const spelled = (number) => ["", number].join("");
+for (const [name, make] of [
+	["plain", () => ({ named: "name" })],
+	["class", () => new (class Row {})()],
+	["bare", () => Object.create(null)],
+	["named table", () => fill({})],
+]) {
+	const rows = make();
+	for (let index = 0; index < 12; index++) write(rows, spelled(index * 3), index);
+	let same = true;
+	for (let index = 0; index < 36; index++) {
+		const expected = index % 3 === 0 ? index / 3 : undefined;
+		same &&= read(rows, spelled(index)) === expected && rows[index] === expected;
+	}
+	check(`${name} object by spelled numbers`, same);
+	write(rows, spelled(6), "again");
+	check(
+		`${name} object keeps one property per number`,
+		rows[6] === "again" &&
+			Object.keys(rows).filter((key) => key === "6").length === 1 &&
+			Object.keys(rows)[0] === "0",
+	);
+	for (const other of ["03", "-3", "3.0", "+3", "4294967295", " 3"])
+		same &&= read(rows, spelled(other)) === undefined;
+	write(rows, spelled("03"), "name");
+	check(`${name} object tells other spellings apart`, same && rows[3] === 1);
+}
+
+const numberLog = [];
+const numbers = Object.create({
+	5: "inherited",
+	get 6() {
+		numberLog.push(this === numbers ? "get" : "wrong-get");
+		return "read";
+	},
+	set 7(value) {
+		numberLog.push((this === numbers ? "set:" : "wrong-set:") + value);
+	},
+});
+write(numbers, spelled(7), "x");
+check(
+	"spelled numbers reach the prototype",
+	read(numbers, spelled(5)) === "inherited" &&
+		read(numbers, spelled(6)) === "read" &&
+		numberLog.join() === "set:x,get" &&
+		!Object.hasOwn(numbers, 7),
+);
+write(numbers, spelled(5), "own");
+check("a spelled number shadows the prototype", read(numbers, spelled(5)) === "own");
+const refuses = (target, key) => {
+	try {
+		write(target, spelled(key), "changed");
+		return false;
+	} catch (error) {
+		return error instanceof TypeError && target[key] !== "changed";
+	}
+};
+Object.defineProperty(numbers, 8, { value: 1, writable: false });
+check(
+	"spelled numbers keep what can't change",
+	refuses(numbers, 8) &&
+		refuses(numbers, 6) &&
+		refuses(Object.freeze({ 1: 1 }), 1) &&
+		refuses(Object.preventExtensions({}), 1),
+);
+const trapped = new Proxy(
+	{ 2: "row" },
+	{ get: (target, key) => typeof key + ":" + Reflect.get(target, key) },
+);
+check("a proxy gets the text", read(trapped, spelled(2)) === "string:row");
+
 for (const [name, ok] of results) {
 	if (ok) passed++;
 	else console.log("FAIL: " + name);

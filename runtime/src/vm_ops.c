@@ -5908,15 +5908,17 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
 static __attribute__((noinline)) bool mal_vm_dictionary_read_string(
     const MalObject *object, MalValue key_value, MalValue *out, const MalTable *table
 ) {
-    MalPropertyRead read = mal_property_read(
-        table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
-    if (read.kind == MAL_PROPERTY_READ_DATA) {
-        MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
-        *out = read.value;
-        return true;
+    if (table->string_keys) {
+        MalPropertyRead read = mal_property_read(
+            table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
+        if (read.kind == MAL_PROPERTY_READ_DATA) {
+            MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
+            *out = read.value;
+            return true;
+        }
+        if (read.kind != MAL_PROPERTY_READ_MISSING) return false;
     }
-    if (read.kind != MAL_PROPERTY_READ_MISSING || table->index_keys ||
-        mal_object_prototype(object) != nullptr) return false;
+    if (table->index_keys || mal_object_prototype(object) != nullptr) return false;
     *out = MAL_VALUE_UNDEFINED;
     return true;
 }
@@ -6094,7 +6096,7 @@ bool mal_vm_dictionary_try_overwrite(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
 ) {
     MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);
-    if (table == nullptr) return false;
+    if (table == nullptr || !table->string_keys) return false;
     MalObject *object = (MalObject *) mal_value_to_heap(object_value);
     if (mal_object_is_observed(object) ||
         object_value == vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
@@ -6618,10 +6620,20 @@ static __attribute__((noinline)) void mal_vm_op_store_property_made(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
 ) {
     MalKey name;
-    if (mal_vm_to_property_query(vm, key_value, &name) && name.kind == MAL_KEY_STRING &&
-        name.value != key_value) {
-        mal_vm_op_store_property_named(vm, object_value, name.value, value, strict);
-        return;
+    if (mal_vm_to_property_query(vm, key_value, &name)) {
+        if (name.kind == MAL_KEY_STRING && name.value != key_value) {
+            mal_vm_op_store_property_named(vm, object_value, name.value, value, strict);
+            return;
+        }
+        if (name.kind == MAL_KEY_INDEX) {
+            MalObject *object = mal_value_to_object(object_value);
+            // Overflow names must still get the direct string overwrite probe.
+            if (mal_object_strings_shaped(object)) {
+                if (!mal_vm_object_try_store_number(object, mal_key_index_value(name), value))
+                    mal_vm_op_store_property_keyed(vm, object_value, name, value, strict);
+                return;
+            }
+        }
     }
     mal_vm_op_store_property_named_slow(vm, object_value, key_value, value, strict);
 }

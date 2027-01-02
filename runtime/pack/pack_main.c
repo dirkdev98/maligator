@@ -3506,17 +3506,19 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
 ) {
     MalValue value;
     if (mal_vm_dictionary_try_read(object, key, &value)) return value;
-    // The rows have each name by its atom, which neither a word of the program's input is nor a
-    // string constant.
+    const MalObject *own = mal_value_to_object(object);
     MalKey name;
-    if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name) &&
-        name.kind == MAL_KEY_STRING) {
+    if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name)) {
+        if (name.kind == MAL_KEY_INDEX) {
+            if (mal_vm_object_try_read_number(own, mal_key_index_value(name), &value)) return value;
+            return mal_vm_op_load_property(vm, object, name.value);
+        }
         // A word without an atom, such as the path of a request, mostly names nothing.
-        if (name.value == key && mal_vm_plain_objects_lack(mal_value_to_object(object), name))
+        if (name.value == key && mal_vm_plain_objects_lack(own, name))
             return MAL_VALUE_UNDEFINED;
+        // The shared stub uses the canonical atom's identity across receivers.
         key = name.value;
         if (vm->property_stub != nullptr) {
-            const MalObject *own = mal_value_to_object(object);
             const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(own), key)];
             const MalStubAnswer answer = mal_vm_stub_answer(vm, own, key, row);
             if (answer == MAL_STUB_OWN) return mal_object_field_load_shaped(own, row->slot);
@@ -3525,7 +3527,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
     }
     value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
-        mal_vm_stub_note(vm, mal_value_to_object(object), key);
+        mal_vm_stub_note(vm, own, key);
     return value;
 }
 
