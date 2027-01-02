@@ -12,7 +12,9 @@
 #endif
 
 #if defined(__x86_64__) && defined(__SSE2__)
-#include <emmintrin.h>
+#include <cpuid.h>
+#include <stdatomic.h>
+#include <tmmintrin.h>
 #define MAL_UTF8_SSE2 1
 #else
 #define MAL_UTF8_SSE2 0
@@ -28,7 +30,7 @@ static inline u64 mal_utf8_sse2_sum_halves(__m128i sum) {
 }
 #endif
 
-static u64 mal_utf8_measure_utf16(const c16 *units, usize len) {
+[[gnu::noinline]] static u64 mal_utf8_measure_utf16(const c16 *units, usize len) {
     u64 length = len;
     usize i = 0;
     // Counting both halves at BMP width overestimates each valid pair by two.
@@ -112,6 +114,83 @@ byte *mal_utf8_encode(const c16 *units, usize len, usize *out_len) {
     return out;
 }
 
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+#define X 0xff
+/** Which bytes of four pairs stay, by which of the pairs need their second byte. */
+static const u8 mal_utf8_bytes_of_pairs[16][8] = {
+    {0, 2, 4, 6, X, X, X, X}, {0, 1, 2, 4, 6, X, X, X},
+    {0, 2, 3, 4, 6, X, X, X}, {0, 1, 2, 3, 4, 6, X, X},
+    {0, 2, 4, 5, 6, X, X, X}, {0, 1, 2, 4, 5, 6, X, X},
+    {0, 2, 3, 4, 5, 6, X, X}, {0, 1, 2, 3, 4, 5, 6, X},
+    {0, 2, 4, 6, 7, X, X, X}, {0, 1, 2, 4, 6, 7, X, X},
+    {0, 2, 3, 4, 6, 7, X, X}, {0, 1, 2, 3, 4, 6, 7, X},
+    {0, 2, 4, 5, 6, 7, X, X}, {0, 1, 2, 4, 5, 6, 7, X},
+    {0, 2, 3, 4, 5, 6, 7, X}, {0, 1, 2, 3, 4, 5, 6, 7},
+};
+
+/**
+ * Which bytes stay of two units with four bytes each, by which of them need the second byte,
+ * and two bits further the third.
+ */
+static const u8 mal_utf8_bytes_of_units[16][8] = {
+    {0, 4, X, X, X, X, X, X}, {0, 1, 4, X, X, X, X, X},
+    {0, 4, 5, X, X, X, X, X}, {0, 1, 4, 5, X, X, X, X},
+    {0, 1, 4, X, X, X, X, X}, {0, 1, 2, 4, X, X, X, X},
+    {0, 1, 4, 5, X, X, X, X}, {0, 1, 2, 4, 5, X, X, X},
+    {0, 4, 5, X, X, X, X, X}, {0, 1, 4, 5, X, X, X, X},
+    {0, 4, 5, 6, X, X, X, X}, {0, 1, 4, 5, 6, X, X, X},
+    {0, 1, 4, 5, X, X, X, X}, {0, 1, 2, 4, 5, X, X, X},
+    {0, 1, 4, 5, 6, X, X, X}, {0, 1, 2, 4, 5, 6, X, X},
+};
+
+/** Which of four bytes stay, by which of them only lead the next one. */
+static const u8 mal_utf8_bytes_without_leads[16][4] = {
+    {0, 1, 2, 3}, {1, 2, 3, X}, {0, 2, 3, X}, {2, 3, X, X},
+    {0, 1, 3, X}, {1, 3, X, X}, {0, 3, X, X}, {3, X, X, X},
+    {0, 1, 2, X}, {1, 2, X, X}, {0, 2, X, X}, {2, X, X, X},
+    {0, 1, X, X}, {1, X, X, X}, {0, X, X, X}, {X, X, X, X},
+};
+#undef X
+
+static inline usize mal_utf8_count_of_four(u32 lanes) {
+    return (usize) (UINT64_C(0x4332322132212110) >> (4 * lanes)) & 7;
+}
+#endif
+
+#if MAL_UTF8_NEON
+#define MAL_UTF8_SHUFFLES
+
+static inline bool mal_utf8_has_shuffles(void) {
+    return true;
+}
+
+static inline uint8x16_t mal_utf8_neon_is_continuation(uint8x16_t input) {
+    return vceqq_u8(vandq_u8(input, vdupq_n_u8(0xc0)), vdupq_n_u8(0x80));
+}
+
+/** A bit for each lane, where each byte of the result has those of four lanes. */
+static inline u32 mal_utf8_neon_lanes(uint8x16_t lanes) {
+    uint8x16_t bits = vandq_u8(lanes, vreinterpretq_u8_u32(vdupq_n_u32(0x08040201)));
+    bits = vpaddq_u8(bits, bits);
+    return vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(bits, bits)), 0);
+}
+#elif MAL_UTF8_SSE2
+#define MAL_UTF8_SHUFFLES __attribute__((target("ssse3")))
+
+static bool mal_utf8_has_shuffles(void) {
+    // Every thread finds the same answer, so it doesn't matter which of them stores it.
+    static _Atomic(u8) known;
+    enum { UNKNOWN, NO, YES };
+    u8 answer = atomic_load_explicit(&known, memory_order_relaxed);
+    if (answer == UNKNOWN) {
+        u32 a, b, c = 0, d;
+        answer = __get_cpuid(1, &a, &b, &c, &d) != 0 && (c & bit_SSSE3) != 0 ? YES : NO;
+        atomic_store_explicit(&known, answer, memory_order_relaxed);
+    }
+    return answer == YES;
+}
+#endif
+
 #if MAL_UTF8_NEON
 static inline uint8x8_t mal_utf8_neon_continuation(uint16x8_t units) {
     return vorr_u8(vand_u8(vmovn_u16(units), vdup_n_u8(0x3f)), vdup_n_u8(0x80));
@@ -138,35 +217,6 @@ static inline bool mal_utf8_encode_pairs(const c16 *units, byte *output) {
     return true;
 }
 
-static inline usize mal_utf8_encode_bmp_block(
-    const c16 *units, byte *output, usize capacity, u32 first
-) {
-    uint16x8_t input = vld1q_u16((const u16 *) units);
-    if (first < 0x80) {
-        if (vmaxvq_u16(input) >= 0x80) return 0;
-        vst1_u8((u8 *) output, vmovn_u16(input));
-        return 8;
-    }
-    if (first < 0x800) {
-        if (capacity < 16 || vmaxvq_u16(input) >= 0x800 || vminvq_u16(input) < 0x80) return 0;
-        uint8x8x2_t encoded = {{
-            vorr_u8(vshrn_n_u16(input, 6), vdup_n_u8(0xc0)),
-            mal_utf8_neon_continuation(input),
-        }};
-        vst2_u8((u8 *) output, encoded);
-        return 16;
-    }
-    if (capacity < 24 || vminvq_u16(input) < 0x800 ||
-        vmaxvq_u16(vceqq_u16(vandq_u16(input, vdupq_n_u16(0xf800)), vdupq_n_u16(0xd800))) != 0)
-        return 0;
-    uint8x8x3_t encoded = {{
-        vorr_u8(vmovn_u16(vshrq_n_u16(input, 12)), vdup_n_u8(0xe0)),
-        mal_utf8_neon_continuation(vshrq_n_u16(input, 6)),
-        mal_utf8_neon_continuation(input),
-    }};
-    vst3_u8((u8 *) output, encoded);
-    return 24;
-}
 #elif MAL_UTF8_SSE2
 static inline bool mal_utf8_encode_pair_block(__m128i units, __m128i *encoded) {
     __m128i kind = _mm_and_si128(units, _mm_set1_epi16((i16) 0xfc00));
@@ -216,57 +266,205 @@ static inline void mal_utf8_store_three_byte_units(byte *output, __m128i units) 
     memcpy(output + 8, &last_bytes, sizeof(last_bytes));
 }
 
-static inline bool mal_utf8_sse2_encode_ascii_block(const c16 *units, byte *output) {
-    __m128i input = _mm_loadu_si128((const __m128i *) units);
-    __m128i zero = _mm_setzero_si128();
-    if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero)) != 0xffff)
-        return false;
-    _mm_storel_epi64((__m128i *) output, _mm_packus_epi16(input, zero));
+#endif
+
+#if MAL_UTF8_NEON
+static inline bool mal_utf8_encode_ascii_eight(const c16 *units, u8 *to) {
+    uint16x8_t input = vld1q_u16((const u16 *) units);
+    if (vmaxvq_u16(input) >= 0x80) return false;
+    vst1_u8(to, vmovn_u16(input));
     return true;
 }
 
-static inline usize mal_utf8_encode_bmp_block(
-    const c16 *units, byte *output, usize capacity, u32 first
-) {
-    if (first < 0x80) return mal_utf8_sse2_encode_ascii_block(units, output) ? 8 : 0;
-    __m128i input = _mm_loadu_si128((const __m128i *) units);
-    __m128i zero = _mm_setzero_si128();
-    __m128i ascii = _mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero);
-    __m128i short_units = _mm_cmpeq_epi16(_mm_srli_epi16(input, 11), zero);
-    if (first < 0x800) {
-        if (capacity < 16 || _mm_movemask_epi8(ascii) != 0 ||
-            _mm_movemask_epi8(short_units) != 0xffff) return 0;
-        __m128i high = _mm_srli_epi16(input, 6);
-        __m128i low = _mm_slli_epi16(_mm_and_si128(input, _mm_set1_epi16(0x3f)), 8);
-        _mm_storeu_si128((__m128i *) output,
-            _mm_or_si128(_mm_or_si128(high, low), _mm_set1_epi16((i16) 0x80c0)));
-        return 16;
+static inline u8 *mal_utf8_store_kept(u8 *to, uint8x8_t bytes, const u8 *stay, usize kept) {
+    vst1_u8(to, vtbl1_u8(bytes, vld1_u8(stay)));
+    return to + kept;
+}
+
+/**
+ * Encodes eight units and gives the end of their bytes, or nothing if one of them is a
+ * surrogate. It can write up to six bytes past that end.
+ */
+static inline u8 *mal_utf8_encode_eight(const c16 *units, u8 *to) {
+    uint16x8_t input = vld1q_u16((const u16 *) units);
+    const uint16x8_t low_bits = vdupq_n_u16(0x3f);
+    uint16x8_t second = vcgeq_u16(input, vdupq_n_u16(0x80));
+    if (vmaxvq_u16(input) < 0x800) {
+        uint16x8_t encoded = vorrq_u16(vshrq_n_u16(input, 6), vshlq_n_u16(vandq_u16(input, low_bits), 8));
+        uint8x16_t pairs = vreinterpretq_u8_u16(
+            vbslq_u16(second, vorrq_u16(encoded, vdupq_n_u16(0x80c0)), input));
+        u32 lanes = mal_utf8_neon_lanes(vuzp1q_u8(vreinterpretq_u8_u16(second), vdupq_n_u8(0)));
+        u32 first_four = lanes & 15, last_four = lanes >> 8;
+        to = mal_utf8_store_kept(to, vget_low_u8(pairs),
+            mal_utf8_bytes_of_pairs[first_four], 4 + mal_utf8_count_of_four(first_four));
+        return mal_utf8_store_kept(to, vget_high_u8(pairs),
+            mal_utf8_bytes_of_pairs[last_four], 4 + mal_utf8_count_of_four(last_four));
     }
-    __m128i surrogate = _mm_cmpeq_epi16(_mm_srli_epi16(input, 11),
-        _mm_set1_epi16(0xd800 >> 11));
-    if (capacity < 24 || _mm_movemask_epi8(_mm_or_si128(short_units, surrogate)) != 0)
-        return 0;
-    mal_utf8_store_three_byte_units(output, _mm_unpacklo_epi16(input, zero));
-    mal_utf8_store_three_byte_units(output + 12, _mm_unpackhi_epi16(input, zero));
-    return 24;
+    if (vmaxvq_u16(vceqq_u16(vandq_u16(input, vdupq_n_u16(0xf800)), vdupq_n_u16(0xd800))) != 0)
+        return nullptr;
+    if (vminvq_u16(input) >= 0x800) {
+        uint8x8x3_t encoded = {{
+            vorr_u8(vmovn_u16(vshrq_n_u16(input, 12)), vdup_n_u8(0xe0)),
+            mal_utf8_neon_continuation(vshrq_n_u16(input, 6)),
+            mal_utf8_neon_continuation(input),
+        }};
+        vst3_u8(to, encoded);
+        return to + 24;
+    }
+    // Each unit gets 32 bits: its first and second byte, then its last one.
+    uint16x8_t third = vcgeq_u16(input, vdupq_n_u16(0x800));
+    uint16x8_t middle = vshrq_n_u16(input, 6);
+    uint16x8_t last = vorrq_u16(vandq_u16(input, low_bits), vdupq_n_u16(0x80));
+    uint16x8_t firsts = vbslq_u16(third, vorrq_u16(vshrq_n_u16(input, 12), vdupq_n_u16(0xe0)),
+        vbslq_u16(second, vorrq_u16(middle, vdupq_n_u16(0xc0)), input));
+    uint16x8_t seconds = vbslq_u16(third,
+        vorrq_u16(vandq_u16(middle, low_bits), vdupq_n_u16(0x80)), last);
+    uint16x8x2_t parts = vzipq_u16(vsliq_n_u16(firsts, seconds, 8), last);
+    // The flags of two units are next to each other, and those for the third byte after them.
+    uint16x8_t flags = vorrq_u16(
+        vandq_u16(second, vreinterpretq_u16_u32(vdupq_n_u32(0x00020001))),
+        vandq_u16(third, vreinterpretq_u16_u32(vdupq_n_u32(0x00080004))));
+    u64 needs = vget_lane_u64(vreinterpret_u64_u16(vpadd_u16(vget_low_u16(flags), vget_high_u16(flags))), 0);
+    for (usize two = 0; two < 4; two++, needs >>= 16) {
+        uint8x16_t half = vreinterpretq_u8_u16(parts.val[two / 2]);
+        to = mal_utf8_store_kept(to, two % 2 == 0 ? vget_low_u8(half) : vget_high_u8(half),
+            mal_utf8_bytes_of_units[needs & 15], 2 + mal_utf8_count_of_four(needs & 15));
+    }
+    return to;
+}
+#elif MAL_UTF8_SSE2
+static inline bool mal_utf8_encode_ascii_eight(const c16 *units, u8 *to) {
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    __m128i ascii = _mm_cmpeq_epi16(_mm_srli_epi16(input, 7), _mm_setzero_si128());
+    if (_mm_movemask_epi8(ascii) != 0xffff) return false;
+    _mm_storel_epi64((__m128i *) to, _mm_packus_epi16(input, input));
+    return true;
+}
+
+static inline __m128i mal_utf8_sse2_select(__m128i lanes, __m128i then, __m128i otherwise) {
+    return _mm_or_si128(_mm_and_si128(lanes, then), _mm_andnot_si128(lanes, otherwise));
+}
+
+MAL_UTF8_SHUFFLES static inline u8 *mal_utf8_store_kept(u8 *to, __m128i bytes, const u8 *stay, usize kept) {
+    _mm_storel_epi64((__m128i *) to, _mm_shuffle_epi8(bytes, _mm_loadl_epi64((const __m128i *) stay)));
+    return to + kept;
+}
+
+/**
+ * Encodes eight units and gives the end of their bytes, or nothing if one of them is a
+ * surrogate. It can write up to six bytes past that end.
+ */
+MAL_UTF8_SHUFFLES static inline u8 *mal_utf8_encode_eight(const c16 *units, u8 *to) {
+    const __m128i none = _mm_setzero_si128();
+    const __m128i low_bits = _mm_set1_epi16(0x3f);
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    __m128i upper = _mm_srli_epi16(input, 11);
+    __m128i middle = _mm_srli_epi16(input, 6);
+    __m128i one = _mm_cmpeq_epi16(_mm_srli_epi16(input, 7), none);
+    __m128i up_to_two = _mm_cmpeq_epi16(upper, none);
+    // A bit for each unit that needs a second byte, and eight further for a third.
+    u32 lanes = (u32) _mm_movemask_epi8(_mm_packs_epi16(one, up_to_two)) ^ 0xffff;
+    if (lanes <= 0xff) {
+        __m128i encoded = _mm_or_si128(_mm_or_si128(middle, _mm_set1_epi16((i16) 0x80c0)),
+            _mm_slli_epi16(_mm_and_si128(input, low_bits), 8));
+        __m128i pairs = mal_utf8_sse2_select(one, input, encoded);
+        u32 first_four = lanes & 15, last_four = lanes >> 4;
+        to = mal_utf8_store_kept(to, pairs,
+            mal_utf8_bytes_of_pairs[first_four], 4 + mal_utf8_count_of_four(first_four));
+        return mal_utf8_store_kept(to, _mm_srli_si128(pairs, 8),
+            mal_utf8_bytes_of_pairs[last_four], 4 + mal_utf8_count_of_four(last_four));
+    }
+    if (_mm_movemask_epi8(_mm_cmpeq_epi16(upper, _mm_set1_epi16(0xd800 >> 11))) != 0) return nullptr;
+    if (lanes == 0xffff) {
+        mal_utf8_store_three_byte_units((byte *) to, _mm_unpacklo_epi16(input, none));
+        mal_utf8_store_three_byte_units((byte *) to + 12, _mm_unpackhi_epi16(input, none));
+        return to + 24;
+    }
+    // Each unit gets 32 bits: its first and second byte, then its last one.
+    __m128i last = _mm_or_si128(_mm_and_si128(input, low_bits), _mm_set1_epi16(0x80));
+    __m128i firsts = mal_utf8_sse2_select(up_to_two,
+        mal_utf8_sse2_select(one, input, _mm_or_si128(middle, _mm_set1_epi16(0xc0))),
+        _mm_or_si128(_mm_srli_epi16(input, 12), _mm_set1_epi16(0xe0)));
+    __m128i seconds = mal_utf8_sse2_select(up_to_two,
+        last, _mm_or_si128(_mm_and_si128(middle, low_bits), _mm_set1_epi16(0x80)));
+    firsts = _mm_or_si128(firsts, _mm_slli_epi16(seconds, 8));
+    __m128i parts[2] = {_mm_unpacklo_epi16(firsts, last), _mm_unpackhi_epi16(firsts, last)};
+    for (usize two = 0; two < 4; two++, lanes >>= 2) {
+        u32 needs = (lanes & 3) | (lanes >> 6 & 12);
+        __m128i half = parts[two / 2];
+        to = mal_utf8_store_kept(to, two % 2 == 0 ? half : _mm_srli_si128(half, 8),
+            mal_utf8_bytes_of_units[needs], 2 + mal_utf8_count_of_four(needs));
+    }
+    return to;
 }
 #endif
 
 #if MAL_UTF8_NEON || MAL_UTF8_SSE2
-static inline usize mal_utf8_encode_ascii_prefix(const c16 *units, byte *output) {
-#if MAL_UTF8_NEON
-    uint16x8_t input = vld1q_u16((const u16 *) units);
-    uint8x8_t non_ascii = vmovn_u16(vcgeq_u16(input, vdupq_n_u16(0x80)));
-    u64 mask = vget_lane_u64(vreinterpret_u64_u8(non_ascii), 0);
-    vst1_u8((u8 *) output, vmovn_u16(input));
-    return mask == 0 ? 8 : (usize) __builtin_ctzll(mask) / 8;
-#else
-    __m128i input = _mm_loadu_si128((const __m128i *) units);
-    __m128i zero = _mm_setzero_si128();
-    u32 mask = (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero));
-    _mm_storel_epi64((__m128i *) output, _mm_packus_epi16(input, zero));
-    return mask == 0xffff ? 8 : (usize) __builtin_ctz(mask ^ 0xffff) / 2;
-#endif
+/**
+ * Encodes a block where the units behind it can't replace what it writes past its own bytes,
+ * or where one of its units is a surrogate. Gives the units read, or 0 if the block doesn't fit.
+ */
+MAL_UTF8_SHUFFLES [[gnu::noinline]] static usize mal_utf8_encode_block_apart(
+    const c16 *units, usize len, u8 *to, usize room, usize *written
+) {
+    u8 apart[32];
+    u8 *stop = mal_utf8_encode_eight(units, apart);
+    usize taken = 8;
+    if (stop == nullptr) {
+        // Up to and with the first character that isn't ASCII.
+        stop = apart;
+        usize at = 0;
+        while (units[at] < 0x80) *stop++ = (u8) units[at++];
+        u32 scalar = units[at];
+        usize width = 1;
+        if (mal_utf16_is_surrogate((c16) scalar) &&
+            !mal_utf16_read_scalar(units, len, at, &scalar, &width)) scalar = 0xfffd;
+        usize encoded_width = mal_utf8_scalar_width(scalar);
+        mal_utf8_write_scalar((byte *) stop, scalar, encoded_width);
+        stop += encoded_width;
+        taken = at + width;
+    }
+    usize size = (usize) (stop - apart);
+    if (size > room) return 0;
+    mal_text_buffer_copy_bytes(to, apart, size);
+    *written = size;
+    return taken;
+}
+
+/** Encodes blocks of eight units until fewer are left or the room ends. Gives the units read. */
+MAL_UTF8_SHUFFLES static usize mal_utf8_encode_utf16_blocks(
+    const c16 *units, usize len, byte *output, usize capacity, usize *written
+) {
+    u8 *to = (u8 *) output;
+    const u8 *end = to + capacity;
+    usize read = 0;
+    while (len - read >= 8 && end - to >= 8) {
+        if (mal_utf8_encode_ascii_eight(units + read, to)) {
+            read += 8;
+            to += 8;
+            continue;
+        }
+        if (len - read >= 14 && end - to >= 44) {
+            u8 *stop = mal_utf8_encode_eight(units + read, to);
+            if (stop != nullptr) {
+                read += 8;
+                to = stop;
+                continue;
+            }
+        }
+        if (len - read >= 16 && end - to >= 32 && mal_utf8_encode_pairs(units + read, (byte *) to)) {
+            read += 16;
+            to += 32;
+            continue;
+        }
+        usize size = 0;
+        usize taken = mal_utf8_encode_block_apart(units + read, len - read, to, (usize) (end - to), &size);
+        if (taken == 0) break;
+        read += taken;
+        to += size;
+    }
+    *written = (usize) (to - (u8 *) output);
+    return read;
 }
 #endif
 
@@ -277,72 +475,12 @@ void mal_utf8_encode_into(
     usize read = 0;
     usize written = 0;
 #if MAL_UTF8_NEON || MAL_UTF8_SSE2
-    // Stop trying uniform blocks when a mixed run needs the scalar loop.
-    while (output != nullptr && len - read >= 8 && capacity - written >= 8) {
-        u32 first = units[read];
-        usize available = capacity - written;
-        if (mal_utf16_is_lead_surrogate((c16) first)) {
-            if (len - read < 16 || available < 32 ||
-                !mal_utf8_encode_pairs(units + read, output + written)) break;
-            read += 16;
-            written += 32;
-        } else {
-            usize count = mal_utf8_encode_bmp_block(units + read, output + written, available, first);
-            if (count == 0) break;
-            read += 8;
-            written += count;
-        }
-    }
-#endif
-#if MAL_UTF8_SSE2
-    if (output != nullptr && len - read >= 16 && capacity - written >= 24) {
-        __m128i zero = _mm_setzero_si128();
-        __m128i first = _mm_loadu_si128((const __m128i *) (units + read));
-        __m128i second = _mm_loadu_si128((const __m128i *) (units + read + 8));
-        u32 ascii = (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(first, 7), zero));
-        ascii |= (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(second, 7), zero)) << 16;
-        // If the mixed prefix has no four-unit ASCII run, stay in the scalar loop.
-        if ((ascii & (ascii >> 2) & (ascii >> 4) & (ascii >> 6)) != 0) {
-            while (len - read >= 8 && capacity - written >= 24) {
-                u32 scalar = units[read];
-                if (scalar < 0x80) {
-                    usize count = mal_utf8_encode_ascii_prefix(units + read, output + written);
-                    read += count;
-                    written += count;
-                    continue;
-                }
-                usize width = 1;
-                if (mal_utf16_is_surrogate((c16) scalar) &&
-                    !mal_utf16_read_scalar(units, len, read, &scalar, &width)) scalar = 0xfffd;
-                usize encoded_width = mal_utf8_scalar_width(scalar);
-                mal_utf8_write_scalar(output + written, scalar, encoded_width);
-                read += width;
-                written += encoded_width;
-            }
-        }
-    }
+    if (output != nullptr && len >= 8 && capacity >= 8 && mal_utf8_has_shuffles())
+        read = mal_utf8_encode_utf16_blocks(units, len, output, capacity, &written);
 #endif
     bool all_fits = len - read <= (capacity - written) / 3;
     while (read < len) {
         u32 scalar = units[read];
-#if MAL_UTF8_NEON
-        if (scalar < 0x80) {
-            // Eight UTF-16 units fit in 24 bytes even at their largest width. The
-            // writes after the ASCII prefix are overwritten before this call stops.
-            if (len - read >= 8 && capacity - written >= 24 && output != nullptr &&
-                (units[read + 1] | units[read + 2] | units[read + 3]) < 0x80) {
-                usize count = mal_utf8_encode_ascii_prefix(units + read, output + written);
-                read += count;
-                written += count;
-                continue;
-            }
-            if (!all_fits && written == capacity) break;
-            if (output != nullptr) output[written] = (byte) scalar;
-            read++;
-            written++;
-            continue;
-        }
-#endif
         usize width = 1;
         if (mal_utf16_is_surrogate((c16) scalar) &&
             !mal_utf16_read_scalar(units, len, read, &scalar, &width)) {
@@ -494,6 +632,144 @@ static usize mal_utf8_ascii_run_end(const u8 *bytes, usize start, usize end) {
     return i;
 }
 
+#if MAL_UTF8_NEON
+/**
+ * Encodes sixteen Latin-1 units and gives the end of their bytes. It can write up to four
+ * bytes past that end.
+ */
+static inline u8 *mal_utf8_encode_sixteen(const u8 *units, u8 *to) {
+    uint8x16_t input = vld1q_u8(units);
+    uint8x16_t wide = vcgeq_u8(input, vdupq_n_u8(0x80));
+    uint8x16x2_t pairs = vzipq_u8(
+        vbslq_u8(wide, vorrq_u8(vshrq_n_u8(input, 6), vdupq_n_u8(0xc0)), input),
+        vandq_u8(input, vdupq_n_u8(0xbf)));
+    u32 lanes = mal_utf8_neon_lanes(wide);
+    for (usize four = 0; four < 4; four++, lanes >>= 8) {
+        uint8x16_t half = pairs.val[four / 2];
+        to = mal_utf8_store_kept(to, four % 2 == 0 ? vget_low_u8(half) : vget_high_u8(half),
+            mal_utf8_bytes_of_pairs[lanes & 15], 4 + mal_utf8_count_of_four(lanes & 15));
+    }
+    return to;
+}
+#elif MAL_UTF8_SSE2
+/**
+ * Encodes sixteen Latin-1 units and gives the end of their bytes. It can write up to four
+ * bytes past that end.
+ */
+MAL_UTF8_SHUFFLES static inline u8 *mal_utf8_encode_sixteen(const u8 *units, u8 *to) {
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    u32 lanes = (u32) _mm_movemask_epi8(input);
+    __m128i leads = _mm_or_si128(_mm_set1_epi8((i8) 0xc0),
+        _mm_and_si128(_mm_srli_epi16(input, 6), _mm_set1_epi8(3)));
+    __m128i firsts = mal_utf8_sse2_select(_mm_cmpgt_epi8(_mm_setzero_si128(), input), leads, input);
+    __m128i seconds = _mm_and_si128(input, _mm_set1_epi8((i8) 0xbf));
+    __m128i pairs[2] = {_mm_unpacklo_epi8(firsts, seconds), _mm_unpackhi_epi8(firsts, seconds)};
+    for (usize four = 0; four < 4; four++, lanes >>= 4) {
+        __m128i half = pairs[four / 2];
+        to = mal_utf8_store_kept(to, four % 2 == 0 ? half : _mm_srli_si128(half, 8),
+            mal_utf8_bytes_of_pairs[lanes & 15], 4 + mal_utf8_count_of_four(lanes & 15));
+    }
+    return to;
+}
+#endif
+
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+/** Encodes blocks of sixteen units until fewer are left or the room ends. Gives the units read. */
+MAL_UTF8_SHUFFLES static usize mal_utf8_encode_latin1_blocks(
+    const u8 *units, usize length, usize read, byte *output, usize capacity, usize *written
+) {
+    u8 *to = (u8 *) output + *written;
+    const u8 *end = (u8 *) output + capacity;
+    for (; length - read >= 16 && end - to >= 16; read += 16) {
+        if (mal_utf8_short_text_is_ascii(units + read, 16)) {
+            memcpy(to, units + read, 16);
+            to += 16;
+            continue;
+        }
+        // A block may write past its own bytes only where the units behind it replace that.
+        u8 apart[40];
+        bool in_place = length - read >= 20 && end - to >= 40;
+        u8 *start = in_place ? to : apart;
+        usize size = (usize) (mal_utf8_encode_sixteen(units + read, start) - start);
+        if (!in_place) {
+            if (size > (usize) (end - to)) break;
+            mal_text_buffer_copy_bytes(to, apart, size);
+        }
+        to += size;
+    }
+    *written = (usize) (to - (u8 *) output);
+    return read;
+}
+
+/**
+ * Decodes blocks of sixteen bytes, each from the start of a unit, until one has something
+ * else than units up to U+00FF. Gives the bytes read.
+ */
+MAL_UTF8_SHUFFLES static usize mal_utf8_decode_latin1_blocks(
+    const u8 *bytes, usize len, usize read, u8 *units, usize capacity, usize *written
+) {
+    usize o = *written;
+    while (len - read >= 16 && capacity - o >= 16) {
+#if MAL_UTF8_NEON
+        uint8x16_t input = vld1q_u8(bytes + read);
+        if (vmaxvq_u8(input) < 0x80) {
+            vst1q_u8(units + o, input);
+            read += 16;
+            o += 16;
+            continue;
+        }
+        uint8x16_t none = vdupq_n_u8(0);
+        uint8x16_t leads = vceqq_u8(vandq_u8(input, vdupq_n_u8(0xfe)), vdupq_n_u8(0xc2));
+        uint8x16_t others = vbicq_u8(vcgeq_u8(input, vdupq_n_u8(0xc0)), leads);
+        uint8x16_t misplaced = veorq_u8(mal_utf8_neon_is_continuation(input), vextq_u8(none, leads, 15));
+        if (vmaxvq_u8(vorrq_u8(others, misplaced)) != 0) break;
+        // What 0xc2 leads is the unit itself, and 0xc3 adds 0x40 to it.
+        uint8x16_t upper = vextq_u8(none, vceqq_u8(input, vdupq_n_u8(0xc3)), 15);
+        uint32x4_t decoded = vreinterpretq_u32_u8(vorrq_u8(input, vandq_u8(upper, vdupq_n_u8(0x40))));
+        u32 fours[4];
+        vst1q_u32(fours, decoded);
+        u32 lanes = mal_utf8_neon_lanes(leads);
+        for (usize four = 0; four < 4; four++, lanes >>= 8) {
+            u32 stay;
+            memcpy(&stay, mal_utf8_bytes_without_leads[lanes & 15], sizeof(stay));
+            uint8x8_t kept = vtbl1_u8(vcreate_u8(fours[four]), vcreate_u8(stay));
+            u32 kept_units = vget_lane_u32(vreinterpret_u32_u8(kept), 0);
+            memcpy(units + o, &kept_units, sizeof(kept_units));
+            o += 4 - mal_utf8_count_of_four(lanes & 15);
+        }
+#else
+        __m128i input = _mm_loadu_si128((const __m128i *) (bytes + read));
+        u32 high = (u32) _mm_movemask_epi8(input);
+        if (high == 0) {
+            _mm_storeu_si128((__m128i *) (units + o), input);
+            read += 16;
+            o += 16;
+            continue;
+        }
+        u32 lanes = (u32) _mm_movemask_epi8(_mm_cmpeq_epi8(
+            _mm_and_si128(input, _mm_set1_epi8((i8) 0xfe)), _mm_set1_epi8((i8) 0xc2)));
+        u32 trails = (u32) _mm_movemask_epi8(_mm_cmplt_epi8(input, _mm_set1_epi8((i8) 0xc0)));
+        if (trails != (high ^ lanes) || trails != (lanes << 1 & 0xffff)) break;
+        // What 0xc2 leads is the unit itself, and 0xc3 adds 0x40 to it.
+        __m128i upper = _mm_slli_si128(_mm_cmpeq_epi8(input, _mm_set1_epi8((i8) 0xc3)), 1);
+        __m128i decoded = _mm_or_si128(input, _mm_and_si128(upper, _mm_set1_epi8(0x40)));
+        for (usize four = 0; four < 4; four++, lanes >>= 4) {
+            i32 stay;
+            memcpy(&stay, mal_utf8_bytes_without_leads[lanes & 15], sizeof(stay));
+            i32 kept = _mm_cvtsi128_si32(_mm_shuffle_epi8(decoded, _mm_cvtsi32_si128(stay)));
+            memcpy(units + o, &kept, sizeof(kept));
+            o += 4 - mal_utf8_count_of_four(lanes & 15);
+            decoded = _mm_srli_si128(decoded, 4);
+        }
+#endif
+        // The next block starts with a lead that is the last byte of this one.
+        read += 16 - (bytes[read + 15] >= 0xc0);
+    }
+    *written = o;
+    return read;
+}
+#endif
+
 static usize mal_utf8_encode_latin1(
     const u8 *units, usize length, byte *output, usize capacity, usize *read_out
 ) {
@@ -501,62 +777,11 @@ static usize mal_utf8_encode_latin1(
     usize read = mal_utf8_ascii_run_end(units, 0, available);
     usize written = read;
     if (output != nullptr && read > 0) mal_text_buffer_copy_bytes(output, units, read);
-    while (read < length && written < capacity) {
-#if MAL_UTF8_NEON
-        if (output != nullptr && length - read >= 16 && capacity - written >= 16) {
-            uint8x16_t input = vld1q_u8(units + read);
-            if (vmaxvq_u8(input) < 0x80) {
-                vst1q_u8((u8 *) output + written, input);
-                read += 16;
-                written += 16;
-                continue;
-            }
-            if (capacity - written >= 32 && vminvq_u8(input) >= 0x80) {
-                uint8x16x2_t pair = {{
-                    vorrq_u8(vshrq_n_u8(input, 6), vdupq_n_u8(0xc0)),
-                    vorrq_u8(vandq_u8(input, vdupq_n_u8(0x3f)), vdupq_n_u8(0x80)),
-                }};
-                vst2q_u8((u8 *) output + written, pair);
-                read += 16;
-                written += 32;
-                continue;
-            }
-        }
-#elif MAL_UTF8_SSE2
-        if (output != nullptr && length - read >= 16 && capacity - written >= 16) {
-            __m128i input = _mm_loadu_si128((const __m128i *) (units + read));
-            int high = _mm_movemask_epi8(input);
-            if (high == 0) {
-                _mm_storeu_si128((__m128i *) (output + written), input);
-                read += 16;
-                written += 16;
-                continue;
-            }
-            if (high == 0xffff && capacity - written >= 32) {
-                __m128i lead = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(input, 6),
-                    _mm_set1_epi8(3)), _mm_set1_epi8(0xc0));
-                __m128i trail = _mm_or_si128(_mm_and_si128(input, _mm_set1_epi8(0x3f)),
-                    _mm_set1_epi8(0x80));
-                _mm_storeu_si128((__m128i *) (output + written), _mm_unpacklo_epi8(lead, trail));
-                _mm_storeu_si128((__m128i *) (output + written + 16), _mm_unpackhi_epi8(lead, trail));
-                read += 16;
-                written += 32;
-                continue;
-            }
-        }
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+    if (output != nullptr && length - read >= 16 && mal_utf8_has_shuffles())
+        read = mal_utf8_encode_latin1_blocks(units, length, read, output, capacity, &written);
 #endif
-        // Every unit writes two bytes, of which one that is ASCII keeps the first. More units
-        // with room for them come after the block, so no byte stays behind that isn't theirs.
-        if (output != nullptr && length - read > 16 && capacity - written >= 34) {
-            for (usize end = read + 16; read < end; read++) {
-                u8 unit = units[read];
-                usize wide = unit >> 7;
-                output[written] = (byte) (wide != 0 ? 0xc0 | (unit >> 6) : unit);
-                output[written + 1] = (byte) (0x80 | (unit & 0x3f));
-                written += 1 + wide;
-            }
-            continue;
-        }
+    while (read < length && written < capacity) {
         // A mixed block with enough space needs just one bounds check.
         usize end = length - read >= 16 && capacity - written >= 32 ? read + 16 : read + 1;
         do {
@@ -601,7 +826,8 @@ static usize mal_utf8_measure_latin1(const u8 *units, usize length) {
     return bytes;
 }
 
-static inline u64 mal_utf8_measure_segment(MalStringSegment segment) {
+// Never inlined: its loops are large and every caller has several uses of them.
+[[gnu::noinline]] static u64 mal_utf8_measure_segment(MalStringSegment segment) {
     return segment.latin1 ? mal_utf8_measure_latin1(segment.latin1_units, segment.length)
         : mal_utf8_measure_utf16(segment.utf16_units, segment.length);
 }
@@ -783,18 +1009,6 @@ static inline bool mal_utf8_is_continuation(u8 unit) {
 }
 
 #if MAL_UTF8_NEON
-static inline uint8x16_t mal_utf8_neon_is_continuation(uint8x16_t input) {
-    return vceqq_u8(vandq_u8(input, vdupq_n_u8(0xc0)), vdupq_n_u8(0x80));
-}
-
-static inline bool mal_utf8_decode_latin1_block(const u8 *bytes, u8 *units) {
-    uint8x16x2_t input = vld2q_u8(bytes);
-    uint8x16_t leads = vceqq_u8(vandq_u8(input.val[0], vdupq_n_u8(0xfe)), vdupq_n_u8(0xc2));
-    if (vminvq_u8(vandq_u8(leads, mal_utf8_neon_is_continuation(input.val[1]))) == 0) return false;
-    vst1q_u8(units, vorrq_u8(vshlq_n_u8(input.val[0], 6), vandq_u8(input.val[1], vdupq_n_u8(0x3f))));
-    return true;
-}
-
 static inline uint16x8_t mal_utf8_decode_bmp_lanes(uint8x8_t a, uint8x8_t b, uint8x8_t c) {
     return vorrq_u16(vshlq_n_u16(vmovl_u8(vand_u8(a, vdup_n_u8(0xf))), 12),
         vorrq_u16(vshll_n_u8(vand_u8(b, vdup_n_u8(0x3f)), 6),
@@ -844,28 +1058,6 @@ static inline bool mal_utf8_decode_pair_block(const u8 *bytes, c16 *units) {
     return true;
 }
 #elif MAL_UTF8_SSE2
-static inline bool mal_utf8_sse2_decode_two(const u8 *bytes, bool latin1, __m128i *decoded) {
-    __m128i input = _mm_loadu_si128((const __m128i *) bytes);
-    __m128i lead = _mm_and_si128(input, _mm_set1_epi16(0xff));
-    __m128i trail = _mm_srli_epi16(input, 8);
-    __m128i leads = latin1
-        ? _mm_cmpeq_epi16(_mm_and_si128(lead, _mm_set1_epi16(0xfe)), _mm_set1_epi16(0xc2))
-        : _mm_and_si128(_mm_cmpgt_epi16(lead, _mm_set1_epi16(0xc1)),
-            _mm_cmpgt_epi16(_mm_set1_epi16(0xe0), lead));
-    __m128i trails = _mm_cmpeq_epi16(_mm_and_si128(trail, _mm_set1_epi16(0xc0)), _mm_set1_epi16(0x80));
-    if (_mm_movemask_epi8(_mm_and_si128(leads, trails)) != 0xffff) return false;
-    *decoded = _mm_or_si128(_mm_slli_epi16(_mm_and_si128(lead, _mm_set1_epi16(0x1f)), 6),
-        _mm_and_si128(trail, _mm_set1_epi16(0x3f)));
-    return true;
-}
-
-static inline bool mal_utf8_decode_latin1_block(const u8 *bytes, u8 *units) {
-    __m128i first, second;
-    if (!mal_utf8_sse2_decode_two(bytes, true, &first) || !mal_utf8_sse2_decode_two(bytes + 16, true, &second)) return false;
-    _mm_storeu_si128((__m128i *) units, _mm_packus_epi16(first, second));
-    return true;
-}
-
 static inline bool mal_utf8_sse2_decode_three(const u8 *bytes, c16 *units) {
     // Shift each three-byte group into one little-endian 32-bit lane.
     __m128i input = _mm_loadu_si128((const __m128i *) bytes);
@@ -911,6 +1103,10 @@ static inline bool mal_utf8_sse2_decode_four(const u8 *bytes, c16 *units) {
 static usize mal_utf8_decode_latin1_run(
     const u8 *bytes, usize len, usize i, u8 *units, usize capacity, usize *written
 ) {
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+    if (len - i >= 16 && mal_utf8_has_shuffles())
+        i = mal_utf8_decode_latin1_blocks(bytes, len, i, units, capacity, written);
+#endif
     usize o = *written;
     while (i < len && o < capacity) {
         u8 lead = bytes[i];
@@ -926,14 +1122,6 @@ static usize mal_utf8_decode_latin1_run(
                 i++;
             }
         } else if ((lead & 0xfe) == 0xc2 && len - i >= 2 && mal_utf8_is_continuation(bytes[i + 1])) {
-#if MAL_UTF8_NEON || MAL_UTF8_SSE2
-            if (len - i >= 32 && capacity - o >= 16 && (bytes[i + 2] & 0xfe) == 0xc2 &&
-                mal_utf8_decode_latin1_block(bytes + i, units + o)) {
-                i += 32;
-                o += 16;
-                continue;
-            }
-#endif
             units[o++] = (u8) ((lead << 6) | (bytes[i + 1] & 0x3f));
             i += 2;
         } else {
@@ -944,89 +1132,189 @@ static usize mal_utf8_decode_latin1_run(
     return i;
 }
 
-static inline __attribute__((always_inline)) usize mal_utf8_decode_utf16_valid_kernel(
-    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written, bool short_ascii_runs
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+/**
+ * Decodes blocks of sixteen bytes, each from the start of a sequence, until one has a
+ * malformed sequence or one of four bytes among others. Gives the bytes read.
+ */
+MAL_UTF8_SHUFFLES static usize mal_utf8_decode_utf16_blocks(
+    const u8 *bytes, usize len, usize read, c16 *units, usize capacity, usize *written
 ) {
     usize o = *written;
-    usize stop = len - i > capacity - o ? i + (capacity - o) : len;
+    while (len - read >= 16 && capacity - o >= 16) {
+#if MAL_UTF8_NEON
+        if ((bytes[read] & 0xf0) == 0xe0 && len - read >= 48 &&
+            mal_utf8_decode_bmp_block(bytes + read, units + o)) {
+            read += 48;
+            o += 16;
+            continue;
+        }
+        const uint8x16_t none = vdupq_n_u8(0);
+        uint8x16_t input = vld1q_u8(bytes + read);
+        if (vmaxvq_u8(input) < 0x80) {
+            vst1q_u8((u8 *) (units + o), vzip1q_u8(input, none));
+            vst1q_u8((u8 *) (units + o + 8), vzip2q_u8(input, none));
+            read += 16;
+            o += 16;
+            continue;
+        }
+        uint8x16_t before = vextq_u8(none, input, 15);
+        uint8x16_t before_that = vextq_u8(none, input, 14);
+        uint8x16_t trails = mal_utf8_neon_is_continuation(input);
+        uint8x16_t ends_three = vcgeq_u8(before_that, vdupq_n_u8(0xe0));
+        uint8x16_t in_three = vcgeq_u8(before, vdupq_n_u8(0xe0));
+        uint8x16_t wrong = veorq_u8(trails, vorrq_u8(ends_three, vcgeq_u8(before, vdupq_n_u8(0xc0))));
+        wrong = vorrq_u8(wrong, vcgeq_u8(input, vdupq_n_u8(0xf0)));
+        wrong = vorrq_u8(wrong, vceqq_u8(vandq_u8(input, vdupq_n_u8(0xfe)), vdupq_n_u8(0xc0)));
+        // Overlong sequences and surrogates: what follows 0xe0 starts at 0xa0, after 0xed it ends there.
+        uint8x16_t from_a0 = vcgeq_u8(input, vdupq_n_u8(0xa0));
+        wrong = vorrq_u8(wrong, vbicq_u8(vceqq_u8(before, vdupq_n_u8(0xe0)), from_a0));
+        wrong = vorrq_u8(wrong, vandq_u8(vceqq_u8(before, vdupq_n_u8(0xed)), from_a0));
+        if (vmaxvq_u8(wrong) != 0) {
+            if ((bytes[read] & 0xf8) != 0xf0 || len - read < 64 || capacity - o < 32 ||
+                !mal_utf8_decode_pair_block(bytes + read, units + o)) break;
+            read += 64;
+            o += 32;
+            continue;
+        }
+        // The unit of a sequence takes the place of its last byte.
+        uint8x16_t low = vbslq_u8(trails, vsliq_n_u8(input, before, 6), input);
+        uint8x16_t high = vandq_u8(vshrq_n_u8(before, 2), vbslq_u8(ends_three, vdupq_n_u8(0xf), vdupq_n_u8(7)));
+        high = vandq_u8(trails, vorrq_u8(high, vandq_u8(ends_three, vshlq_n_u8(before_that, 4))));
+        u32 lanes = mal_utf8_neon_lanes(vorrq_u8(in_three, vcgeq_u8(input, vdupq_n_u8(0xc0))));
+        uint8x16x2_t decoded = vzipq_u8(low, high);
+#else
+        if ((bytes[read] & 0xf0) == 0xe0 && (bytes[read + 3] & 0xf0) == 0xe0 &&
+            mal_utf8_sse2_decode_three(bytes + read, units + o)) {
+            read += 12;
+            o += 4;
+            continue;
+        }
+        const __m128i none = _mm_setzero_si128();
+        __m128i input = _mm_loadu_si128((const __m128i *) (bytes + read));
+        if (_mm_movemask_epi8(input) == 0) {
+            _mm_storeu_si128((__m128i *) (units + o), _mm_unpacklo_epi8(input, none));
+            _mm_storeu_si128((__m128i *) (units + o + 8), _mm_unpackhi_epi8(input, none));
+            read += 16;
+            o += 16;
+            continue;
+        }
+#define BYTES(value) _mm_set1_epi8((i8) (value))
+#define FROM(lanes, value) _mm_cmpeq_epi8(_mm_max_epu8(lanes, BYTES(value)), lanes)
+        __m128i before = _mm_slli_si128(input, 1);
+        __m128i before_that = _mm_slli_si128(input, 2);
+        __m128i trails = _mm_cmplt_epi8(input, BYTES(0xc0));
+        __m128i ends_three = FROM(before_that, 0xe0);
+        __m128i in_three = FROM(before, 0xe0);
+        __m128i wrong = _mm_xor_si128(trails, _mm_or_si128(ends_three, FROM(before, 0xc0)));
+        wrong = _mm_or_si128(wrong, FROM(input, 0xf0));
+        wrong = _mm_or_si128(wrong, _mm_cmpeq_epi8(_mm_and_si128(input, BYTES(0xfe)), BYTES(0xc0)));
+        // Overlong sequences and surrogates: what follows 0xe0 starts at 0xa0, after 0xed it ends there.
+        __m128i from_a0 = FROM(input, 0xa0);
+        wrong = _mm_or_si128(wrong, _mm_andnot_si128(from_a0, _mm_cmpeq_epi8(before, BYTES(0xe0))));
+        wrong = _mm_or_si128(wrong, _mm_and_si128(from_a0, _mm_cmpeq_epi8(before, BYTES(0xed))));
+        if (_mm_movemask_epi8(wrong) != 0) {
+            if (!mal_utf8_sse2_decode_four(bytes + read, units + o)) break;
+            read += 16;
+            o += 8;
+            continue;
+        }
+        // The unit of a sequence takes the place of its last byte.
+        __m128i low = _mm_or_si128(_mm_and_si128(input, BYTES(0x3f)),
+            _mm_and_si128(_mm_slli_epi16(before, 6), BYTES(0xc0)));
+        low = _mm_or_si128(_mm_and_si128(trails, low), _mm_andnot_si128(trails, input));
+        __m128i high = _mm_and_si128(_mm_srli_epi16(before, 2),
+            _mm_or_si128(BYTES(7), _mm_and_si128(ends_three, BYTES(0xf))));
+        high = _mm_or_si128(high,
+            _mm_and_si128(ends_three, _mm_and_si128(_mm_slli_epi16(before_that, 4), BYTES(0xf0))));
+        high = _mm_and_si128(trails, high);
+        u32 lanes = (u32) _mm_movemask_epi8(_mm_or_si128(in_three, FROM(input, 0xc0)));
+#undef FROM
+#undef BYTES
+        __m128i decoded[2] = {_mm_unpacklo_epi8(low, high), _mm_unpackhi_epi8(low, high)};
+#endif
+        for (usize four = 0; four < 4; four++) {
+            u32 stay;
+            memcpy(&stay, mal_utf8_bytes_without_leads[lanes & 15], sizeof(stay));
+#if MAL_UTF8_NEON
+            uint8x8_t places = vshl_n_u8(vcreate_u8(stay), 1);
+            places = vzip1_u8(places, vorr_u8(places, vdup_n_u8(1)));
+            uint8x16_t half = decoded.val[four / 2];
+            uint8x8_t quarter = four % 2 == 0 ? vget_low_u8(half) : vget_high_u8(half);
+            vst1_u8((u8 *) (units + o), vtbl1_u8(quarter, places));
+            o += 4 - mal_utf8_count_of_four(lanes & 15);
+            lanes >>= 8;
+#else
+            __m128i places = _mm_cvtsi32_si128((i32) stay);
+            places = _mm_add_epi8(places, places);
+            places = _mm_unpacklo_epi8(places, _mm_or_si128(places, _mm_set1_epi8(1)));
+            __m128i half = decoded[four / 2];
+            __m128i quarter = four % 2 == 0 ? half : _mm_srli_si128(half, 8);
+            _mm_storel_epi64((__m128i *) (units + o), _mm_shuffle_epi8(quarter, places));
+            o += 4 - mal_utf8_count_of_four(lanes & 15);
+            lanes >>= 4;
+#endif
+        }
+        // The next block starts with the sequence that this one has only the start of.
+        read += bytes[read + 15] >= 0xc0 ? 15 : bytes[read + 14] >= 0xe0 ? 14 : 16;
+    }
+    *written = o;
+    return read;
+}
+#endif
+
+/**
+ * Decodes well-formed sequences that end at or before `stop`, and if that isn't the end of
+ * the text, at most one of four bytes. Gives the bytes read.
+ */
+static usize mal_utf8_decode_utf16_sequences(
+    const u8 *bytes, usize len, usize i, usize stop, c16 *units, usize capacity, usize *written
+) {
+    usize o = *written;
+    bool partly = stop < len;
+    if (stop - i > capacity - o) stop = i + (capacity - o);
     while (i < stop) {
-        u8 lead = (u8) bytes[i];
+        u8 lead = bytes[i];
         if (lead < 0x80) {
-            if (short_ascii_runs) {
-                if (stop - i >= 4 && bytes[i + 3] < 0x80) {
-                    u32 word;
-                    memcpy(&word, bytes + i, sizeof(word));
-                    if ((word & UINT32_C(0x80808080)) == 0) {
-                        for (usize lane = 0; lane < 4; lane++) units[o + lane] = bytes[i + lane];
-                        i += 4;
-                        o += 4;
-                        continue;
-                    }
+            if (stop - i >= 4 && bytes[i + 3] < 0x80) {
+                u32 word;
+                memcpy(&word, bytes + i, sizeof(word));
+                if ((word & UINT32_C(0x80808080)) == 0) {
+                    for (usize lane = 0; lane < 4; lane++) units[o + lane] = bytes[i + lane];
+                    i += 4;
+                    o += 4;
+                    continue;
                 }
-                units[o++] = lead;
-                i++;
-            } else {
-                usize end = i;
-                while (end < stop && (u8) bytes[end] < 0x80) end++;
-                usize run = end - i;
-                for (usize k = 0; k < run; k++) units[o + k] = (u8) bytes[i + k];
-                o += run;
-                i += run;
             }
+            units[o++] = lead;
+            i++;
         } else if (lead >= 0xc2 && lead <= 0xdf) {
-            if (stop - i < 2 || ((u8) bytes[i + 1] & 0xc0) != 0x80) break;
-            units[o++] = (c16) (((lead & 0x1fu) << 6) | ((u8) bytes[i + 1] & 0x3fu));
+            if (stop - i < 2 || !mal_utf8_is_continuation(bytes[i + 1])) break;
+            units[o++] = (c16) (((lead & 0x1fu) << 6) | (bytes[i + 1] & 0x3fu));
             i += 2;
         } else if (lead >= 0xe0 && lead <= 0xef) {
-            if (stop - i < 3 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
-                ((u8) bytes[i + 2] & 0xc0) != 0x80) break;
-            u32 cp = ((lead & 0x0fu) << 12) | (((u8) bytes[i + 1] & 0x3fu) << 6) |
-                ((u8) bytes[i + 2] & 0x3fu);
+            if (stop - i < 3 || !mal_utf8_is_continuation(bytes[i + 1]) ||
+                !mal_utf8_is_continuation(bytes[i + 2])) break;
+            u32 cp = ((lead & 0x0fu) << 12) | ((bytes[i + 1] & 0x3fu) << 6) | (bytes[i + 2] & 0x3fu);
             if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) break;
             units[o++] = (c16) cp;
             i += 3;
         } else if (lead >= 0xf0 && lead <= 0xf4) {
-            if (stop - i < 4 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
-                ((u8) bytes[i + 2] & 0xc0) != 0x80 || ((u8) bytes[i + 3] & 0xc0) != 0x80) break;
-            u32 cp = ((lead & 0x07u) << 18) | (((u8) bytes[i + 1] & 0x3fu) << 12) |
-                (((u8) bytes[i + 2] & 0x3fu) << 6) | ((u8) bytes[i + 3] & 0x3fu);
+            if (stop - i < 4 || !mal_utf8_is_continuation(bytes[i + 1]) ||
+                !mal_utf8_is_continuation(bytes[i + 2]) || !mal_utf8_is_continuation(bytes[i + 3])) break;
+            u32 cp = ((lead & 0x07u) << 18) | ((bytes[i + 1] & 0x3fu) << 12) |
+                ((bytes[i + 2] & 0x3fu) << 6) | (bytes[i + 3] & 0x3fu);
             if (cp < 0x10000 || cp > 0x10ffff) break;
             mal_utf16_emit_pair(cp, units + o);
             o += 2;
             i += 4;
+            if (partly) break;
         } else {
             break;
         }
     }
     *written = o;
     return i;
-}
-
-// Keep the two loop layouts separate so handling short ASCII runs stays out
-// of the dense multibyte loop.
-__attribute__((noinline))
-static usize mal_utf8_decode_utf16_ascii_runs(
-    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written
-) {
-    return mal_utf8_decode_utf16_valid_kernel(bytes, len, i, units, capacity, written, true);
-}
-
-__attribute__((noinline))
-static usize mal_utf8_decode_utf16_multibyte_runs(
-    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written
-) {
-    return mal_utf8_decode_utf16_valid_kernel(bytes, len, i, units, capacity, written, false);
-}
-
-static bool mal_utf8_prefer_ascii_runs(const u8 *bytes, usize len) {
-    if (len < 16) return true;
-#if MAL_UTF8_NEON
-    return vaddvq_u8(vshrq_n_u8(vld1q_u8(bytes), 7)) <= 12;
-#else
-    u32 ascii = 0;
-    for (usize i = 0; i < 16; i++) ascii += bytes[i] < 0x80;
-    return ascii >= 4;
-#endif
 }
 
 // Keep the wide decoder's block state out of the short-string admission path.
@@ -1036,48 +1324,17 @@ static usize mal_utf8_decode_utf16_run(
     bool *had_error
 ) {
     usize o = *written;
-#if MAL_UTF8_NEON
-    // A dense prefix can be converted in blocks. Once a block fails, mixed
-    // input moves through the scalar loop without retrying its SIMD loads.
-    if (len - i >= 48 && (bytes[i] & 0xf0) == 0xe0) {
-        while (len - i >= 48 && capacity - o >= 16 &&
-            mal_utf8_decode_bmp_block(bytes + i, units + o)) {
-            i += 48;
-            o += 16;
-        }
-    } else if (len - i >= 64 && (bytes[i] & 0xf8) == 0xf0) {
-        while (len - i >= 64 && capacity - o >= 32 &&
-            mal_utf8_decode_pair_block(bytes + i, units + o)) {
-            i += 64;
-            o += 32;
-        }
-    }
-#elif MAL_UTF8_SSE2
-    if (len - i >= 16 && (bytes[i] & 0xe0) == 0xc0 && (bytes[i + 2] & 0xe0) == 0xc0) {
-        __m128i decoded;
-        while (len - i >= 16 && capacity - o >= 8 && mal_utf8_sse2_decode_two(bytes + i, false, &decoded)) {
-            _mm_storeu_si128((__m128i *) (units + o), decoded);
-            i += 16;
-            o += 8;
-        }
-    } else if (len - i >= 16 && (bytes[i] & 0xf0) == 0xe0 && (bytes[i + 3] & 0xf0) == 0xe0) {
-        while (len - i >= 16 && capacity - o >= 4 && mal_utf8_sse2_decode_three(bytes + i, units + o)) {
-            i += 12;
-            o += 4;
-        }
-    } else if (len - i >= 16 && (bytes[i] & 0xf8) == 0xf0 && (bytes[i + 4] & 0xf8) == 0xf0) {
-        while (len - i >= 16 && capacity - o >= 8 && mal_utf8_sse2_decode_four(bytes + i, units + o)) {
-            i += 16;
-            o += 8;
-        }
-    }
-#endif
-    bool short_ascii_runs = mal_utf8_prefer_ascii_runs(bytes + i, len - i);
     while (i < len && o < capacity) {
-        i = short_ascii_runs
-            ? mal_utf8_decode_utf16_ascii_runs(bytes, len, i, units, capacity, &o)
-            : mal_utf8_decode_utf16_multibyte_runs(bytes, len, i, units, capacity, &o);
-        if (i == len || o == capacity) break;
+        usize stop = len;
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+        if (len - i >= 16 && capacity - o >= 16 && mal_utf8_has_shuffles()) {
+            i = mal_utf8_decode_utf16_blocks(bytes, len, i, units, capacity, &o);
+            // What stopped the blocks is within sixteen bytes, and they go on after it.
+            if (len - i > 16) stop = i + 16;
+        }
+#endif
+        i = mal_utf8_decode_utf16_sequences(bytes, len, i, stop, units, capacity, &o);
+        if (i >= stop || o == capacity) continue;
         usize next = i;
         u32 scalar = mal_utf8_read_scalar((const byte *) bytes, len, &next, had_error);
         if (scalar > 0xffff) {

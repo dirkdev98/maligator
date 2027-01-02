@@ -121,4 +121,58 @@ for (const length of [...Array(70).keys(), 255])
 		new Uint8Array(everyByte.subarray(0, length)).toHex(),
 	]);
 
-console.log(JSON.stringify({ base64, utf8, decoded, typed, encoded, streamed, hex }));
+/** Characters that take one to four bytes, and surrogates that are alone. */
+const characters = {
+	latin: ["\u0080", "\u00e9", "\u00c3", "\u00ff"],
+	two: ["\u0100", "\u0159", "\u0416", "\u07ff", "\u00e9"],
+	three: ["\u0800", "\u2019", "\u4eba", "\ud7ff", "\ue000", "\uffff", "\u0159"],
+	any: ["\u{1f600}", "\u{10ffff}", "\u{10000}", "\ud800", "\udfff", "\u2019", "\u0159"],
+};
+/** Text of which one character in `every` comes from `others`, at places that differ with the length. */
+const mixedText = (length, every, others) =>
+	Array.from({ length }, (_, at) =>
+		(at * 7 + length) % every === 0
+			? others[(at * 5 + length) % others.length]
+			: String.fromCharCode(0x61 + (at % 26)),
+	).join("");
+const mixed = [];
+for (const others of Object.values(characters)) {
+	for (const every of [1, 2, 5, 40]) {
+		for (let length = 0; length < 70; length++) {
+			const text = mixedText(length, every, others);
+			const bytes = Buffer.from(text);
+			const destination = Buffer.alloc(length + 48, 92);
+			const written = destination.write(text, 3, length + 1);
+			mixed.push([
+				bytes.toString("latin1"),
+				bytes.toString(),
+				written,
+				destination.toString("latin1"),
+			]);
+		}
+	}
+}
+const broken = [];
+for (const others of Object.values(characters)) {
+	for (const wrong of [0x80, 0xa0, 0xc1, 0xc2, 0xe0, 0xe2, 0xed, 0xf0, 0xf4, 0xff]) {
+		for (let at = 0; at < 50; at++) {
+			const bytes = Buffer.from(mixedText(40, 3, others));
+			bytes[at] = wrong;
+			broken.push(bytes.toString());
+		}
+	}
+}
+
+console.log(
+	JSON.stringify({
+		base64,
+		utf8,
+		decoded,
+		typed,
+		encoded,
+		streamed,
+		hex,
+		mixed,
+		broken,
+	}),
+);

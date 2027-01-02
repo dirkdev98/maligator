@@ -13,6 +13,8 @@ interface CodecResults {
 	encoded: Array<Array<string>>;
 	streamed: Array<Array<string>>;
 	hex: Array<[string, string]>;
+	mixed: Array<[string, string, number, string]>;
+	broken: Array<string>;
 }
 
 let expected: CodecResults;
@@ -63,4 +65,12 @@ it("matches Node's StringDecoder Base64 output at each chunk boundary", () => {
 
 it("writes the hex digits that Node writes for bytes of each length", () => {
 	expect(actual.hex).toEqual(expected.hex);
+});
+
+it("encodes and decodes mixed text of each length as Node does, within the room it has", () => {
+	expect(actual.mixed).toEqual(expected.mixed);
+});
+
+it("replaces a wrong byte at any place in mixed text as Node does", () => {
+	expect(actual.broken).toEqual(expected.broken);
 });
