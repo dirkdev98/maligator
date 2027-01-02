@@ -102,6 +102,7 @@ import {
 } from "../runtime-build.ts";
 import type { NativeArtifacts } from "../runtime-build.ts";
 import {
+	EXECUTABLE_CC_FLAGS,
 	linuxCompilerArguments,
 	RELEASE_MACOS_VERSION,
 	runtimeTarget,
@@ -1651,15 +1652,19 @@ function linuxToolchain(
 		);
 	const { cc: baseCc, cxx: baseCxx } = base.tools;
 	if (baseCxx === undefined) throw new Error("Zig provides no C++ compiler");
-	const cc = linuxCompilerArguments(target, "none");
+	const cc = [...linuxCompilerArguments(target, "none"), ...EXECUTABLE_CC_FLAGS];
 	const cxx = ["c++", ...cc.slice(1)];
-	const instrumentedCc = linuxCompilerArguments(target, sanitizerMode(environment));
+	const instrumentedCc = [
+		...linuxCompilerArguments(target, sanitizerMode(environment)),
+		...EXECUTABLE_CC_FLAGS,
+	];
 	const object = [
 		"clang",
 		"-target",
 		release.clangTarget,
 		release.clangCpu,
 		...ZIG_CC_FLAGS,
+		...EXECUTABLE_CC_FLAGS,
 	];
 	return {
 		toolchain: {

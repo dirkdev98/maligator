@@ -7,6 +7,14 @@ export const RELEASE_MACOS_VERSION = "15.0";
 /** What every C compile through Zig takes besides its target. */
 export const ZIG_CC_FLAGS = ["-fPIC", "-fno-sanitize=undefined"];
 
+/**
+ * For C that only ever goes into an executable. Position-independent code that could end up
+ * in a library calls `__tls_get_addr` for its thread-locals. The linker takes that call out
+ * of an executable, but not the registers that the function saved around it. Zig's driver
+ * doesn't take `-fPIE`, which would imply this.
+ */
+export const EXECUTABLE_CC_FLAGS = ["-ftls-model=local-exec"];
+
 /** The ABI and baseline CPU of `triple`, in the spelling of each compiler. */
 export function runtimeTarget(triple: string) {
 	const target = resolveZigCrossTarget(triple);
