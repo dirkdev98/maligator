@@ -5,6 +5,7 @@ import { dominates } from "./dominators.ts";
 import { firstBlock, homeFinder, MIN_ACCESSES } from "./homes.ts";
 import { isConstant, Op, takesCell, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { STRING_METHODS } from "./likely-strings.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Type } from "./value-types.ts";
@@ -105,8 +106,14 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 	const served = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!takesCell(ir, index)) continue;
-		if (ir.op[index] === Op.GetNamed && mayKnowMethod(ir, index)) continue;
 		const value = ir.a[index]!;
+		if (
+			ir.op[index] === Op.GetNamed &&
+			(mayKnowMethod(ir, index) ||
+				// A string has no shape to start at.
+				(ir.op[value] !== Op.This && STRING_METHODS.has(ir.names[ir.b[index]!]!)))
+		)
+			continue;
 		// One with a proof needs no look of its own.
 		if (ir.op[value] === Op.Layout) continue;
 		const key = ir.op[value] === Op.This ? RECEIVER : value;

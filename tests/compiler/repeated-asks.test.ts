@@ -29,6 +29,14 @@ test("a reader of a text asks once whether it has a string and an int32", () => 
 	).toEqual(["text is a string", "at is an int32"]);
 });
 
+test("a function that cuts a text several times asks once whether it has a string", () => {
+	expect(
+		guessed(
+			"return [text.substr(at), text.substr(0, at), text.substr(1), text.substr(2)]",
+		),
+	).toEqual(["text is a string"]);
+});
+
 test.each<readonly [string, body: string]>([
 	["asks no more than twice", "return at < text.length ? at + 1 : 0"],
 	[
@@ -38,6 +46,14 @@ test.each<readonly [string, body: string]>([
 	[
 		"does nothing that only a string or an int32 is for",
 		"return at < call && at > text ? text[at] : call[at]",
+	],
+	[
+		"is a method beside one by the name of a string method",
+		"return [this.match(text), this.match(at), this.match(call), this.match(1)]",
+	],
+	[
+		"is a method beside one that only old programs call on a string",
+		"return [this.substr(text), this.substr(at), this.substr(call), this.substr(1)]",
 	],
 	[
 		"does much else between the asks",

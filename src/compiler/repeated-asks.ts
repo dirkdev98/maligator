@@ -7,6 +7,7 @@ import {
 	forEachValueOperand,
 	GuessedNumber,
 	hasFamilyFlag,
+	isAddress,
 	isBitwise,
 	isConstant,
 	Op,
@@ -127,7 +128,9 @@ function repeatedAsks(
 	const strings = new Map<number, Array<Ask>>();
 	const numbers = new Map<number, Array<Ask>>();
 	const add = (found: typeof strings, value: number, ask: Ask) => {
-		if (isConstant(ir.op[value]!)) return;
+		const op = ir.op[value]!;
+		// A class can have methods by the names that strings have, and an address is an object's.
+		if (isConstant(op) || op === Op.This || isAddress(op)) return;
 		const asks = found.get(value);
 		if (asks === undefined) found.set(value, [ask]);
 		else asks.push(ask);
