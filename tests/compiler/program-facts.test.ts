@@ -86,7 +86,12 @@ describe("program facts", () => {
 					Object.defineProperty(Meter.prototype, "marker", { value: 1 });
 					Object.defineProperty(Meter.prototype, "live", { get() { return 2; } });
 					Object.defineProperty(Meter.prototype, "shared", { value: 4, writable: true });
-					return function read(input) { return [input.marker, input.live, input.shared]; };
+					Object.defineProperty(Meter.prototype, "length", { value: 5 });
+					Object.defineProperty(Meter.prototype, "name", { value: "prototype" });
+					Object.defineProperty(Meter.prototype, "prototype", { value: 6 });
+					return function read(input) {
+						return [input.marker, input.live, input.shared, input.length, input.name, input.prototype];
+					};
 				}`,
 				{ mutablePrimordials },
 			);

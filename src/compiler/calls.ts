@@ -33,6 +33,7 @@ import {
 	fillsReceiver,
 	forEachValueOperand,
 	hasFamilyFlag,
+	isArrayIndex,
 	isConstant,
 	hasLoop,
 	isBinary,
@@ -698,6 +699,15 @@ const Runtime = {
 	superGet: runtime("superGet"),
 } as const;
 
+/** Compact receivers can supply array or string length and function metadata outside their shape. */
+const EXOTIC_OWN_NAMES: ReadonlySet<string> = new Set([
+	"length",
+	"name",
+	"prototype",
+	"caller",
+	"arguments",
+]);
+
 const DESCRIPTOR = BUILTINS.find(
 	({ record }) => record?.operation === "definePropertyFields",
 )!.record!;
@@ -1185,9 +1195,9 @@ class CallOrigins {
 	}
 
 	#fileDescriptorData(ir: FamilyIr, object: number, name: string): void {
-		(isPrototypeRead(ir, object) ? this.#prototypeData : this.#ownDescriptorData).add(
-			name,
-		);
+		if (!isPrototypeRead(ir, object)) this.#ownDescriptorData.add(name);
+		else if (!EXOTIC_OWN_NAMES.has(name) && !isArrayIndex(name))
+			this.#prototypeData.add(name);
 	}
 
 	/** Prefer inherited reads only when the declaration shows no own field with the same name. */

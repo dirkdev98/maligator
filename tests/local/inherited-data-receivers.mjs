@@ -14,11 +14,19 @@ function meterReader() {
 	function read(receiver) {
 		return receiver.marker;
 	}
-	return { Meter, read };
+	Object.defineProperty(Meter.prototype, "length", { value: 31 });
+	Object.defineProperty(Meter.prototype, "name", { value: "inherited" });
+	Object.defineProperty(Meter.prototype, "prototype", { value: "inherited" });
+	Object.defineProperty(Meter.prototype, "lastIndex", { value: 32 });
+	function readSpecial(receiver) {
+		const prototype = receiver.prototype;
+		return [receiver.length, receiver.name, typeof prototype, receiver.lastIndex];
+	}
+	return { Meter, read, readSpecial };
 }
 
 function trial() {
-	const { Meter, read } = meterReader();
+	const { Meter, read, readSpecial } = meterReader();
 	const local = new Meter(2);
 	const changed = new Meter(3);
 	const shadow = new Meter(4);
@@ -52,6 +60,16 @@ function trial() {
 		}),
 	);
 	sample();
+	const plain = Object.create(Meter.prototype);
+	for (let i = 0; i < 32; i++) readSpecial(plain);
+	const special = [[], new String("ab"), function ownName() {}, /x/g];
+	seen.push([
+		readSpecial(plain),
+		...special.map((value) => {
+			Object.setPrototypeOf(value, Meter.prototype);
+			return readSpecial(value);
+		}),
+	]);
 	return seen;
 }
 
