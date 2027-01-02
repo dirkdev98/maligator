@@ -3427,6 +3427,20 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
             return true;
         }
     }
+    if (mal_value_is_heap_type(value, MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT)) {
+        const MalPrimitiveWrapperObject *wrapper = (const MalPrimitiveWrapperObject *) mal_value_to_object(value);
+        if (wrapper->kind == MAL_PRIMITIVE_WRAPPER_STRING &&
+            wrapper->object.storage_kind == MAL_OBJECT_DEFERRED) {
+            const MalObject *prototype = mal_object_prototype(&wrapper->object);
+            // Deferred storage rules out own hooks. The locked chain has no
+            // @@toPrimitive, and both String methods return the same slot.
+            if (prototype != nullptr && mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_STRING_PROTOTYPE) &&
+                mal_object_is_locked_primordial(prototype)) {
+                *out = wrapper->primitive_data;
+                return true;
+            }
+        }
+    }
 #endif
     // A @@toPrimitive method, if present, takes precedence and is given the
     // hint string ("default"/"number"/"string").
