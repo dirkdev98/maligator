@@ -2052,8 +2052,9 @@ ${asking(
 			{ mode: "other", calls: { stringEqualsCodeUnit: [0, 0] } },
 			{
 				mode: "single",
-				// A unit in the string's own cell is compared without a call.
-				calls: { stringEqualsCodeUnit: [1, iterations] },
+				// All four comparisons share one read, which only calls for a unit that isn't in
+				// the string's own cell.
+				calls: { codeUnit: [1, iterations], stringEqualsCodeUnit: [0, 0] },
 			},
 		],
 	},
