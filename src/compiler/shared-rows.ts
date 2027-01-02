@@ -72,6 +72,10 @@ import {
 	STRING_ATOM_BIT,
 	STRING_CLASS,
 	STRING_FLAGS_OFFSET,
+	STRING_INLINE_LATIN1,
+	STRING_KIND_BITS,
+	STRING_LENGTH_OFFSET,
+	STRING_UNITS_OFFSET,
 	SYMBOL_CLASS,
 	ShapeWord,
 	TABLE_COUNT_OFFSET,
@@ -240,10 +244,11 @@ export function requireNumberedRow(
 	stores: boolean,
 	unknown: Label,
 	outside = unknown,
+	notIndex = unknown,
 ): void {
 	const { LOADED, ROW, TAG } = target.roles;
 	// Negative numbers name strings, even if their low bits match an indexed row.
-	asm.branchUnlessIndex(key, unknown);
+	asm.branchUnlessIndex(key, notIndex);
 	openNumberedRecord(asm, target);
 	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
 	asm.branchZero64(ROW, true, unknown);
@@ -265,6 +270,48 @@ export function requireNumberedRow(
 	asm.load64(TAG, ROW, 0);
 	asm.branch32("ne", TAG, key, unknown);
 	asm.shiftRight64(TAG, TAG, TABLE_KIND_SHIFT);
+	asm.lowBits32(TAG, TAG, TABLE_ROW_STATE_BITS);
+	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
+}
+
+/**
+ * ROW = the plain numbered row at `key`, a text of one digit, for the recorded object in CELL,
+ * which it takes. A literal and a parser mostly make the numbered rows last and in order, so
+ * the last row tells where the one for the digit would be.
+ */
+export function requireDigitRow(
+	asm: Machine,
+	target: SharedCodeTarget,
+	key: General,
+	unknown: Label,
+): void {
+	const { CELL, LOADED, ROW, TAG } = target.roles;
+	asm.takeClass(ROW, key, STRING_CLASS, unknown);
+	asm.load32(TAG, ROW, STRING_LENGTH_OFFSET);
+	asm.branch32Immediate("ne", TAG, 1, unknown);
+	asm.load32(TAG, ROW, STRING_FLAGS_OFFSET);
+	asm.lowBits32(TAG, TAG, STRING_KIND_BITS);
+	asm.branch32Immediate("ne", TAG, STRING_INLINE_LATIN1, unknown);
+	asm.load8(TAG, ROW, STRING_UNITS_OFFSET);
+	asm.sub32Immediate(TAG, TAG, 48);
+	asm.branch32Immediate("hi", TAG, 9, unknown);
+
+	openNumberedRecord(asm, target);
+	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(ROW, true, unknown);
+	asm.load32(LOADED, ROW, TABLE_COUNT_OFFSET);
+	asm.branchZero32(LOADED, true, unknown);
+	asm.load64(ROW, ROW, TABLE_ROWS_OFFSET);
+	asm.sub32Immediate(LOADED, LOADED, 1);
+	asm.add64Shifted(CELL, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
+	asm.load32(CELL, CELL, 0);
+	asm.sub32(CELL, CELL, TAG);
+	asm.branch32("hi", CELL, LOADED, unknown);
+	asm.sub32(LOADED, LOADED, CELL);
+	asm.add64Shifted(ROW, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
+	asm.load64(LOADED, ROW, 0);
+	asm.branch32("ne", LOADED, TAG, unknown);
+	asm.shiftRight64(TAG, LOADED, TABLE_KIND_SHIFT);
 	asm.lowBits32(TAG, TAG, TABLE_ROW_STATE_BITS);
 	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
 }

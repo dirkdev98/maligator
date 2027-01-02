@@ -181,6 +181,7 @@ import {
 	emitNumberedAbsence,
 	findPropertyRow,
 	requireChainOfRow,
+	requireDigitRow,
 	requireMissing,
 	requireNumberedRow,
 	requireOrdinary,
@@ -649,7 +650,8 @@ export type NamedHelper = Extract<
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
  * returns: a name that the VM's rows have, also one that the object lacks, or the one symbol
- * that the site at `ARGS[3]` is for. Also a number of an object that got its numbers in order.
+ * that the site at `ARGS[3]` is for. Also a number of an object that got its numbers in order,
+ * or the text of one digit.
  * The helper entry can also read a text position or dispatch an own getter. The kept entry
  * has to save its caller's registers before it can call a getter. Leaves the operands in place
  * on a miss.
@@ -733,11 +735,16 @@ export function emitElementRead(
 
 	asm.bind(recorded);
 	const outside = asm.label();
-	requireNumberedRow(asm, target, key, false, miss, asm.near(outside));
+	const digit = asm.label();
+	requireNumberedRow(asm, target, key, false, miss, asm.near(outside), asm.near(digit));
 	asm.load64(RET, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
 	asm.bind(outside);
 	emitNumberedAbsence(asm, target, miss);
+	asm.bind(digit);
+	requireDigitRow(asm, target, key, miss);
+	asm.load64(RET, ROW, TABLE_ROW_VALUE_OFFSET);
+	asm.returnFromShared();
 
 	if (atHelperEntry) {
 		asm.bind(accessor);
