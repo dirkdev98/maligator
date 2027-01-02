@@ -2193,14 +2193,16 @@ static MalValue mal_ta_of(MalVm *vm, MalValue this_value, const MalValue *args, 
         return mal_value_new_undefined();
     }
     MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
-    // The result is held across the element stores, whose ToNumber/ToBigInt may
-    // re-enter JS (valueOf) and collect; root it. The args are value-stack rooted.
+    u32 stored = (u32) mal_typed_array_object_store_number_prefix(vm, array, 0, args, length);
+    if (stored == length) return result;
+
+    // Coercion past the numeric prefix may re-enter JavaScript and collect.
     MalRootSpan result_span;
     mal_gc_root(&result_span, &result, 1);
     mal_gc_native_rooted_begin(vm);
     MalValue ret = result;
-    for (i32 i = 0; i < arg_count; i++) {
-        mal_typed_array_object_set(vm, array, (u32) i, args[i]);
+    for (u32 i = stored; i < length; i++) {
+        mal_typed_array_object_set(vm, array, i, args[i]);
         if (vm->completion.kind != MAL_COMPLETION_NORMAL) {
             ret = mal_value_new_undefined();
             break;

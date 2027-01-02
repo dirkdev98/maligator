@@ -3,9 +3,26 @@ function check(value, message) {
 }
 
 const baseline = process.memoryUsage().arrayBuffers;
-// Fixed stores up to 256 bytes live in the buffer's heap cell and count as heap
-// memory, so every fixed length here stays above that.
+// This size uses an external store even after a clone chooses its own backing.
 const fixedLength = 384;
+
+function transferManagedBacking() {
+	const length = 300;
+	const source = new ArrayBuffer(length);
+	new Uint8Array(source)[length - 1] = 97;
+	check(
+		process.memoryUsage().arrayBuffers === baseline,
+		"small fixed backing uses heap memory",
+	);
+	const copy = structuredClone(source, { transfer: [source] });
+	check(
+		source.byteLength === 0 &&
+			copy.byteLength === length &&
+			new Uint8Array(copy)[length - 1] === 97 &&
+			process.memoryUsage().arrayBuffers === baseline,
+		"transferring the managed backing preserves its contents without reserving external bytes",
+	);
+}
 
 function exercise() {
 	const source = new ArrayBuffer(512, { maxByteLength: 1024 });
@@ -51,6 +68,7 @@ function exercise() {
 	check(transferred.byteLength === fixedLength, "transferred backing remains live");
 }
 
+transferManagedBacking();
 exercise();
 const collect = globalThis.__mal_collect_garbage;
 check(typeof collect === "function", "host GC hook is available");

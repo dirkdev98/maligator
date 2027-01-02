@@ -60,8 +60,8 @@ typedef struct MalArrayBufferObject {
     alignas(16) byte inline_bytes[];
 } MalArrayBufferObject;
 
-/** Largest fixed-length ordinary store kept inside its cell. */
-#define MAL_ARRAY_BUFFER_INLINE_MAX_BYTES 256u
+/** Use the space through the allocator size class boundary for inline bytes. */
+#define MAL_ARRAY_BUFFER_INLINE_MAX_BYTES (384u - sizeof(MalArrayBufferObject))
 
 static inline bool mal_array_buffer_object_store_is_inline(const MalArrayBufferObject *buffer) {
     return buffer->data == buffer->inline_bytes;

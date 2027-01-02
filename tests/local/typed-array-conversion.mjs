@@ -154,6 +154,30 @@ switch (process.env.MAL_TA_CONVERSION_CASE) {
 		print("iterator", Uint8ClampedArray.from(source));
 		break;
 	}
+	case "of-numeric": {
+		for (const Kind of numericKinds) print(Kind.name, Kind.of(...edgeValues));
+		break;
+	}
+	case "of-coercion": {
+		const backing = Uint8Array.of(7, 8, 9, 10, 11, 12);
+		const view = backing.subarray(1, -1);
+		const result = Uint8Array.of.call(
+			function View() {
+				return view;
+			},
+			257,
+			{
+				valueOf() {
+					print("during coercion", backing);
+					return 2;
+				},
+			},
+			3,
+		);
+		print("result", result);
+		print("backing", backing);
+		break;
+	}
 	default:
 		throw new Error("Expected a typed-array conversion case");
 }

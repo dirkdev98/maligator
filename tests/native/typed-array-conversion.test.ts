@@ -23,6 +23,8 @@ it.each([
 	["converts a slice into the species element kind", "species"],
 	["converts a numeric typed array into Buffer bytes", "buffer"],
 	["honors a typed array's overridden iterator in from", "iterator"],
+	["converts numeric arguments to each typed-array kind in of", "of-numeric"],
+	["exposes preceding writes during argument coercion in of", "of-coercion"],
 ])("%s", (_behavior, selector) => {
 	const env = { ...process.env, MAL_TA_CONVERSION_CASE: selector };
 	expect(runToStdout(binary, { env })).toBe(nodeReferenceOutput([fixture], { env }));
