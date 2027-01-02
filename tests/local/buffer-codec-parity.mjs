@@ -49,8 +49,9 @@ for (const offset of [15, 63, 127, 191]) {
 const utf8Field = Buffer.from([
 	0x61, 0, 0x62, 0xc3, 0xa9, 0x63, 0xff, 0x64, 0x65, 0x66, 0x67,
 ]);
+const asciiField = Buffer.from(".a\0bcdefghijklmnopq").subarray(1);
 const decoded = [];
-for (const encoding of ["utf8", "UTF-8"]) {
+for (const encoding of [undefined, "utf8", "utf-8", "UTF-8"]) {
 	for (const [start, end] of [
 		[-2, 3],
 		[1, 8],
@@ -61,6 +62,9 @@ for (const encoding of ["utf8", "UTF-8"]) {
 		[9, 8],
 	]) {
 		decoded.push(utf8Field.toString(encoding, start, end));
+	}
+	for (const length of [1, 4, 8, 9, 16, 17]) {
+		decoded.push(asciiField.toString(encoding, -2, length));
 	}
 }
 

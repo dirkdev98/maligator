@@ -44,6 +44,9 @@
 #define MAL_BUFFER_MAX_LENGTH INT32_MAX
 #define MAL_BUFFER_INSPECT_MAX_BYTES 50u
 
+static const char mal_buffer_utf8_name[] = "utf8";
+static const char mal_buffer_utf8_dash_name[] = "utf-8";
+
 // Keep the segment iterator's frame off the flat lowercase path.
 static __attribute__((noinline)) bool mal_buffer_encoding_matches_ci(
     const MalString *string, const char *name
@@ -78,11 +81,11 @@ bool mal_node_buffer_resolve_encoding(MalString *string, MalBufferEncoding *out)
         case (3u << 16) | 'x':
             return mal_buffer_match_encoding(string, latin1, "hex", MAL_BUFFER_HEX, out);
         case (4u << 16) | 'f':
-            return mal_buffer_match_encoding(string, latin1, "utf8", MAL_BUFFER_UTF8, out);
+            return mal_buffer_match_encoding(string, latin1, mal_buffer_utf8_name, MAL_BUFFER_UTF8, out);
         case (4u << 16) | 's':
             return mal_buffer_match_encoding(string, latin1, "ucs2", MAL_BUFFER_UTF16LE, out);
         case (5u << 16) | 'f':
-            return mal_buffer_match_encoding(string, latin1, "utf-8", MAL_BUFFER_UTF8, out);
+            return mal_buffer_match_encoding(string, latin1, mal_buffer_utf8_dash_name, MAL_BUFFER_UTF8, out);
         case (5u << 16) | 's':
             return mal_buffer_match_encoding(string, latin1, "ucs-2", MAL_BUFFER_UTF16LE, out);
         case (5u << 16) | 'c':
@@ -1734,7 +1737,7 @@ void mal_node_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
     mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_ENCODING");
 }
 
-static MalValue mal_buffer_to_string(
+static __attribute__((noinline)) MalValue mal_buffer_to_string_general(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt;
@@ -1779,6 +1782,45 @@ static MalValue mal_buffer_to_string(
     MalValue result = mal_buffer_string_from_bytes(vm, data, end - start, encoding);
     free(owned);
     return result;
+}
+
+static inline bool mal_buffer_try_short_utf8_name(MalValue value) {
+    if (mal_value_is_undefined(value)) return true;
+    if (!mal_value_is_string(value)) return false;
+    const MalString *string = mal_value_to_string(value);
+    usize length = mal_string_length(string);
+    if (length < sizeof(mal_buffer_utf8_name) - 1 ||
+        length > sizeof(mal_buffer_utf8_dash_name) - 1 ||
+        !string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT) return false;
+    const u8 *units = mal_string_flat_latin1_units(string);
+    return length == sizeof(mal_buffer_utf8_name) - 1
+        ? memcmp(units, mal_buffer_utf8_name, sizeof(mal_buffer_utf8_name) - 1) == 0
+        : memcmp(units, mal_buffer_utf8_dash_name, sizeof(mal_buffer_utf8_dash_name) - 1) == 0;
+}
+
+static MalValue mal_buffer_to_string(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
+) {
+    // These bounds and spellings need no coercion. Other inputs keep the checked conversion order.
+    if (argc >= 3 && mal_value_is_int32(args[1]) && mal_value_is_int32(args[2]) &&
+        mal_value_is_typed_array_object(self)) {
+        const MalTypedArrayObject *array = mal_value_to_typed_array_object(self);
+        MalTypedArraySpan span;
+        if (array->kind == MAL_TA_UINT8 && mal_typed_array_object_fixed_span(array, &span)) {
+            u32 start = mal_buffer_clamp_int32(args[1], span.length);
+            u32 end = mal_buffer_clamp_int32(args[2], span.length);
+            u32 length = end - start;
+            if (end > start && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+                mal_buffer_try_short_utf8_name(args[0]) &&
+                mal_utf8_short_text_is_ascii((const u8 *) span.data + start, length)) {
+                const byte *bytes = span.data + start;
+                return mal_value_from_string(length > MAL_STRING_INLINE_CODE_UNITS
+                    ? mal_string_new_inline_latin1(&vm->heap, (const u8 *) bytes, length)
+                    : mal_string_new_ascii(&vm->heap, bytes, length));
+            }
+        }
+    }
+    MAL_TAIL_RETURN mal_buffer_to_string_general(vm, self, args, argc, nt, callee);
 }
 
 static MalValue mal_buffer_equals(
