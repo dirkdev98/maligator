@@ -6,13 +6,9 @@ use crate::insn::{
 };
 use crate::ir;
 use crate::ir::Node;
-#[cfg(not(feature = "utf16"))]
-use crate::literal::lower_code_point_sequence;
 use crate::quickcheck::{self, NO_QUICK_CHECK};
 use crate::startpredicate;
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
-#[cfg(feature = "utf16")]
-use crate::unicode;
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
 use core::convert::TryInto;
@@ -106,77 +102,6 @@ impl Emitter {
             _ => panic!("Unexpected chunk size"),
         };
         self.emit_insn(insn);
-    }
-
-    // Emit a sequence of code points, lowering to literal bytes (UTF-8).
-    #[cfg(not(feature = "utf16"))]
-    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let mut pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
-        if self.in_lookbehind {
-            pieces.reverse();
-        }
-        for piece in pieces {
-            self.emit_node(&Node::from(piece));
-        }
-    }
-
-    // Emit a sequence of code points, in a UTF-16 friendly way.
-    #[cfg(feature = "utf16")]
-    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let unicode = self.result.flags.unicode;
-        let backwards = self.in_lookbehind;
-        let emit = |&cp: &u32| {
-            let chars = unicode::expand_code_point(cp, icase, unicode);
-            let node = match chars.len() {
-                0 => panic!("Char should always unfold to at least itself"),
-                1 => Node::Char { c: chars[0] },
-                2..=MAX_CHAR_SET_LENGTH => Node::CharSet(chars),
-                _ => panic!("Unicode case fold exceeded maximum expansion"),
-            };
-            self.emit_node(&node);
-        };
-        if backwards {
-            cps.iter().rev().for_each(emit);
-        } else {
-            cps.iter().for_each(emit);
-        }
-    }
-
-    /// Lower a `Node::StringSet` to a right-leaning chain of `Insn::Alt` over the
-    /// alternatives.
-    fn emit_string_set(&mut self, alternatives: &[Box<[u32]>], icase: bool) {
-        let Some((last, priors)) = alternatives.split_last() else {
-            // Empty string sets always fail.
-            self.emit_insn(Insn::JustFail);
-            return;
-        };
-        // Instruction offsets to fix up with jumps to the string set end.
-        let mut jump_fixups: Vec<u32> = Vec::new();
-        // Iterate over all alternatives but the last.
-        for cps in priors.iter() {
-            // Start with an alt jumping to the next string.
-            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
-            self.emit_code_point_sequence(cps, icase);
-            // On success, jump past the remaining alternatives.
-            // On failure, the Alt resumes at the next alternative.
-            jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
-            let next = self.next_offset(); // where the next alternative starts
-            match self.get_insn(alt_idx) {
-                Insn::Alt { secondary } => *secondary = next,
-                _ => unreachable!("Instruction should be Alt"),
-            }
-        }
-        // Emit the last alternative.
-        // Note this naturally falls through to the end of the string set.
-        self.emit_code_point_sequence(last, icase);
-        // Fix up any "on success" jumps.
-        let end = self.next_offset();
-        for jump_idx in jump_fixups {
-            match self.get_insn(jump_idx) {
-                Insn::Jump { target } => *target = end,
-                _ => unreachable!("Instruction should be Jump"),
-            }
-        }
     }
 
     /// Emit an instruction.
@@ -329,10 +254,6 @@ impl Emitter {
                             self.emit_insn(Insn::Bracket(idx))
                         }
                     }
-                    Node::StringSet {
-                        alternatives,
-                        icase,
-                    } => self.emit_string_set(alternatives, *icase),
                     Node::MatchAny => self.emit_insn(Insn::MatchAny),
                     Node::MatchAnyExceptLineTerminator => {
                         self.emit_insn(Insn::MatchAnyExceptLineTerminator)

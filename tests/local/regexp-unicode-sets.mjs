@@ -5,6 +5,7 @@ const subjects = [
 	"0a9 5_　é",
 	"\ud800a\udc00b\ud83d",
 	"-&}\u{1F601}ac bc",
+	"\u{1F44B}\u{1F3FD}\u{1F468}\u200d\u{1F469}\u200d\u{1F467}\u{1F1F3}\u{1F1F1}1\ufe0f\u20e3\u2764\u200d",
 ];
 const specs = {
 	subtraction: ["(?<letter>[[a-c]--[b]])(?<digit>2)?", "gv"],
@@ -28,6 +29,13 @@ const specs = {
 	emptyStringBacktracking: ["[a\\q{ab|}]ab", "gv"],
 	removedEmptyString: ["[\\q{a|}--\\q{}]", "gv"],
 	longestString: ["[\\q{abc|ab|x}]", "gv"],
+	longestStringWithSharedEnds: ["[\\q{ab|cab|xab|xabc|b|bcab}]a?", "gv"],
+	foldedStrings: ["[\\q{STR|eet|street|Rh|\u017fk}]", "giv"],
+	emoji: ["\\p{RGI_Emoji}", "gv"],
+	emojiBefore: ["(?<=(\\p{RGI_Emoji}))", "gv"],
+	emojiIgnoreCase: ["\\p{RGI_Emoji}+", "giv"],
+	emojiOfSomeKinds: ["[[\\p{RGI_Emoji}--\\p{Emoji_Keycap_Sequence}]\\q{1}]", "gv"],
+	wholeEmoji: ["^\\p{RGI_Emoji}$", "v"],
 	astralString: ["[\\q{\\u{1F600}|a}]+", "gv"],
 	property: ["[\\p{ASCII_Hex_Digit}--[a-f]]+", "gv"],
 	negatedAstral: ["[^\\d--[5]]", "gv"],

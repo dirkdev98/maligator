@@ -50,6 +50,15 @@ one character. The parser differs from upstream in these rules:
 - `\b` in a `v` class is U+0008.
 - A negated class escape adds the case variants before it takes the complement.
 
+# Strings of a property or a class
+
+`\p{RGI_Emoji}` and `\q{…}` match the longest of their strings first, in a class and
+outside of one. Upstream tries the strings of a property in the order of its table. The
+parser turns strings into ordinary nodes: a tree that shares what they begin with, where
+one bracket holds all code points that the same strings can follow. A few brackets then
+settle a position instead of thousands of strings, and the runtime's own plans know
+every node. In a lookbehind the tree begins with the last character, where the match does.
+
 # Error texts
 
 A rejected pattern reaches the program as `Invalid regular expression: /…/: ` and the
@@ -93,9 +102,9 @@ bounded number of code units after it, as `(^|[^\\])"/Date\(` requires `"/Date(`
 after zero or one unit. Outside Unicode mode, the start predicate records the
 longest such run of exact characters in the top-level sequence. ASCII and UCS-2
 inputs search for it and try only the starts that place it within its offset range;
-other inputs and Unicode patterns search as before. Backreferences, lookarounds,
-string sets and unbounded repetition end the analysis, so later literals are not
-used. A literal found at nearly every start falls back to the ordinary search.
+other inputs and Unicode patterns search as before. Backreferences, lookarounds and
+unbounded repetition end the analysis, so later literals are not used. A literal found
+at nearly every start falls back to the ordinary search.
 
 # Literals at the end of the input
 

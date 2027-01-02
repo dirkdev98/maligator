@@ -4,7 +4,8 @@ use crate::{
     api, charclasses,
     codepointset::{CodePoint, CodePointSet, Interval, interval_contains},
     insn::MAX_CHAR_SET_LENGTH,
-    ir,
+    ir::{self, make_alt, make_cat},
+    stringset::longest_of,
     types::{
         BracketContents, CaptureGroupID, CaptureGroupName, CharacterClassType, MAX_CAPTURE_GROUPS,
         MAX_LOOPS, MAX_NESTING_DEPTH,
@@ -105,7 +106,7 @@ impl ClassSet {
         result
     }
 
-    fn node(mut self, icase: bool, negate: bool) -> ir::Node {
+    fn node(mut self, icase: bool, negate: bool, backwards: bool) -> ir::Node {
         let codepoints_empty = self.codepoints.is_empty();
         let bracket = ir::Node::Bracket(BracketContents {
             invert: negate,
@@ -114,19 +115,12 @@ impl ClassSet {
         if self.strings.is_empty() {
             return bracket;
         }
-        self.strings
-            .sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        self.strings.dedup();
-        let has_empty = self.strings.last().is_some_and(|s| s.is_empty());
-        if has_empty {
-            self.strings.pop();
-        }
+        let all = self.strings.len();
+        self.strings.retain(|string| !string.is_empty());
+        let has_empty = self.strings.len() < all;
         let mut alternatives = Vec::new();
         if !self.strings.is_empty() {
-            alternatives.push(ir::Node::StringSet {
-                alternatives: self.strings,
-                icase,
-            });
+            alternatives.push(longest_of(self.strings, icase, backwards));
         }
         if !codepoints_empty {
             alternatives.push(bracket);
@@ -176,25 +170,6 @@ where
     Err(Error {
         text: text.to_string(),
     })
-}
-
-fn make_cat(nodes: ir::NodeList) -> ir::Node {
-    match nodes.len() {
-        0 => ir::Node::Empty,
-        1 => nodes.into_iter().next().unwrap(),
-        _ => ir::Node::Cat(nodes),
-    }
-}
-
-fn make_alt(nodes: ir::NodeList) -> ir::Node {
-    let mut mright = None;
-    for node in nodes.into_iter().rev() {
-        match mright {
-            None => mright = Some(node),
-            Some(right) => mright = Some(ir::Node::Alt(Box::new(node), Box::new(right))),
-        }
-    }
-    mright.unwrap_or(ir::Node::Empty)
 }
 
 /// \return a CodePointSet for a given character escape (positive or negative).
@@ -313,6 +288,9 @@ where
 
     /// Whether a lookbehind was encountered.
     has_lookbehind: bool,
+
+    /// Whether the term is matched from its end to its start.
+    backwards: bool,
 
     /// Current recursion nesting depth.
     depth: u32,
@@ -569,10 +547,8 @@ where
                 '[' if self.flags.unicode_sets => {
                     self.consume('[');
                     let negate_set = self.try_consume('^');
-                    result.push(
-                        self.consume_class_set_expression(negate_set)?
-                            .node(self.flags.icase, negate_set),
-                    );
+                    let class = self.consume_class_set_expression(negate_set)?;
+                    result.push(class.node(self.flags.icase, negate_set, self.backwards));
                 }
 
                 '[' => {
@@ -1254,7 +1230,9 @@ where
         params: LookaroundParams,
     ) -> Result<ir::Node, Error> {
         let start_group = self.group_count;
+        let outer = mem::replace(&mut self.backwards, params.backwards);
         let contents = self.consume_disjunction()?;
+        self.backwards = outer;
         let end_group = self.group_count;
         Ok(ir::Node::LookaroundAssertion {
             negate: params.negate,
@@ -1426,10 +1404,14 @@ where
                         }))
                     }
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid property name"),
-                    PropertyEscapeKind::StringSet(strings) => Ok(ir::Node::StringSet {
-                        alternatives: strings.iter().map(|s| Box::from(*s)).collect(),
-                        icase: self.flags.icase,
-                    }),
+                    PropertyEscapeKind::StringSet(strings) => {
+                        let strings = strings.iter().map(|s| Box::from(*s));
+                        Ok(ClassSet::from_strings(strings, self.flags.icase).node(
+                            self.flags.icase,
+                            false,
+                            self.backwards,
+                        ))
+                    }
                 }
             }
 
@@ -1875,6 +1857,7 @@ where
         named_group_indices: HashMap::new(),
         group_count_max: 0,
         has_lookbehind: false,
+        backwards: false,
         depth: 0,
     };
     p.try_parse()

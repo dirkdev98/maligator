@@ -138,9 +138,6 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
             ))))
         }
 
-        // StringSets come from TC39 "sequence properties" and are very rare - not worth optimizing.
-        Node::StringSet { .. } => arbitrary,
-
         Node::Char { c } => Some(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(&[
             utf8_first_byte(*c),
         ])))),
@@ -213,7 +210,7 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
 
 /// The code units a node consumes outside Unicode mode, as a minimum and an
 /// optional maximum. None means the analysis cannot see past the node: its width
-/// depends on what an earlier group captured, on string sets, or on code points
+/// depends on what an earlier group captured or on code points
 /// that do not fit one unit. Lookarounds also stop it, so that literals are only
 /// taken from the plain consuming path.
 fn unit_width(n: &Node) -> Option<(usize, Option<usize>)> {
@@ -254,7 +251,6 @@ fn unit_width(n: &Node) -> Option<(usize, Option<usize>)> {
         Node::Goal
         | Node::BackRef { .. }
         | Node::LookaroundAssertion { .. }
-        | Node::StringSet { .. }
         | Node::ByteSequence(_)
         | Node::ByteSet(_) => None,
     }

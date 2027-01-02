@@ -90,13 +90,6 @@ pub enum Node {
     /// A bracket.
     Bracket(BracketContents),
 
-    /// A priority ordered list of alternative strings, each as a sequence of code points,
-    /// and whether case-insensitive matching is enabled.
-    StringSet {
-        alternatives: Vec<Box<[u32]>>,
-        icase: bool,
-    },
-
     /// A lookaround assertions like (?=...) or (?!...).
     LookaroundAssertion {
         negate: bool,
@@ -122,6 +115,25 @@ pub enum Node {
 }
 
 pub type NodeList = Vec<Node>;
+
+pub(crate) fn make_cat(nodes: NodeList) -> Node {
+    match nodes.len() {
+        0 => Node::Empty,
+        1 => nodes.into_iter().next().unwrap(),
+        _ => Node::Cat(nodes),
+    }
+}
+
+pub(crate) fn make_alt(nodes: NodeList) -> Node {
+    let mut mright = None;
+    for node in nodes.into_iter().rev() {
+        match mright {
+            None => mright = Some(node),
+            Some(right) => mright = Some(Node::Alt(Box::new(node), Box::new(right))),
+        }
+    }
+    mright.unwrap_or(Node::Empty)
+}
 
 impl Node {
     /// Helper to return an "always fails" node.
@@ -191,8 +203,6 @@ impl Node {
             Node::ByteSequence(bytes) => Node::ByteSequence(bytes.clone()),
             Node::ByteSet(bytes) => Node::ByteSet(bytes.clone()),
             Node::CharSet(chars) => Node::CharSet(chars.clone()),
-            // string sets are often extremely large - don't try unrolling.
-            Node::StringSet { .. } => return None,
             Node::Cat(nodes) => {
                 let mut new_nodes = Vec::with_capacity(nodes.len());
                 for n in nodes {
@@ -320,7 +330,6 @@ where
             | Node::ByteSequence(..)
             | Node::ByteSet(..)
             | Node::CharSet(..)
-            | Node::StringSet { .. }
             | Node::WordBoundary { .. }
             | Node::BackRef { .. }
             | Node::Bracket { .. }
@@ -391,7 +400,6 @@ where
             | Node::ByteSequence(..)
             | Node::ByteSet(..)
             | Node::CharSet(..)
-            | Node::StringSet { .. }
             | Node::MatchAny
             | Node::MatchAnyExceptLineTerminator
             | Node::Anchor { .. }
@@ -525,12 +533,6 @@ fn display_node(node: &Node, depth: usize, f: &mut fmt::Formatter) -> fmt::Resul
                 write!(f, "0x{:x}", { c })?;
             }
             writeln!(f)?;
-        }
-        Node::StringSet {
-            alternatives,
-            icase,
-        } => {
-            writeln!(f, "StringSet count={}, icase={}", alternatives.len(), icase)?;
         }
         Node::Cat(..) => {
             writeln!(f, "Cat")?;

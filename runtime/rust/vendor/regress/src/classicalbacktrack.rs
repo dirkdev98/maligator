@@ -515,9 +515,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             Insn::ByteSeq4(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
             Insn::ByteSeq5(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
             Insn::ByteSeq6(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
-            _ => {
-                unreachable!("Missing SCM: {:?}", re.insns.iat(ip));
-            }
+            // Without the instruction, which takes a formatter for all of them along.
+            _ => unreachable!("Loop1CharBody body must match exactly one character"),
         }
     }
 
