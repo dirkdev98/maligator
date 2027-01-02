@@ -10,6 +10,53 @@ function hasOwn(source, key) {
 	return Object.hasOwn(source, key);
 }
 const scenarios = {
+	trailingValues() {
+		const events = [];
+		function evaluate(value) {
+			events.push(["evaluate", value]);
+			return value;
+		}
+		const first = {
+			get start() {
+				events.push(["read", "start"]);
+				return 0;
+			},
+		};
+		const target = new Proxy(function target() {}, {
+			set(object, key, value, receiver) {
+				events.push(["store", key]);
+				globalThis.__mal_collect_garbage?.();
+				return Reflect.set(object, key, value, receiver);
+			},
+		});
+		const assigned = Object.assign(target, first, {
+			4294967294: evaluate(4),
+			end: evaluate(1),
+			2: evaluate(2),
+			end: evaluate(3),
+			method() {
+				return this[2];
+			},
+		});
+		return [events, assigned === target, assigned.end, assigned.method()];
+	},
+	typedArrayThrow() {
+		const target = new Uint8Array(1);
+		let message;
+		try {
+			Object.assign(target, {
+				0: {
+					valueOf() {
+						throw new Error("coercion");
+					},
+				},
+				after: 3,
+			});
+		} catch (error) {
+			message = error.message;
+		}
+		return [message, Object.hasOwn(target, "after")];
+	},
 	literalSetterMutation() {
 		const original = Object.assign;
 		const events = [];

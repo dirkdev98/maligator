@@ -45,6 +45,11 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 	const scenarios = [
 		["freshCopies", "copies dynamic sources into fresh objects in property order"],
 		["ordinary", "copies fields and returns the original target"],
+		[
+			"trailingValues",
+			"evaluates every argument before copying sources in own-key order",
+		],
+		["typedArrayThrow", "stops copying when an indexed setter throws during coercion"],
 		["setters", "evaluates field values before invoking ordered inherited setters"],
 		["throw", "retains earlier writes and skips later setters after a throw"],
 		["frozen", "throws when an existing target field is nonwritable"],
@@ -105,16 +110,21 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 			).toBe(oracle);
 		}
 	});
-	it.each(["setters", "throw", "proxy", "objects", "specialValues", "freshCopies"])(
-		"roots %s values across collecting stores",
-		(scenario) => {
-			const oracle = expected(scenario);
-			for (const binary of [pair.compiled, pair.interpreted])
-				expect(
-					runToStdout(binary, { env: { ...STRESS_ENV, LITERAL_ASSIGN_CASE: scenario } }),
-				).toBe(oracle);
-		},
-	);
+	it.each([
+		"setters",
+		"throw",
+		"proxy",
+		"objects",
+		"specialValues",
+		"freshCopies",
+		"trailingValues",
+	])("roots %s values across collecting stores", (scenario) => {
+		const oracle = expected(scenario);
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				runToStdout(binary, { env: { ...STRESS_ENV, LITERAL_ASSIGN_CASE: scenario } }),
+			).toBe(oracle);
+	});
 	it("calls a mutable assign override", () => {
 		for (const binary of [mutable.compiled, mutable.interpreted])
 			expect(runToStdout(binary, { env: { LITERAL_ASSIGN_CASE: "mutable" } })).toBe(

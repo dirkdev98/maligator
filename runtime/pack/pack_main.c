@@ -4159,6 +4159,31 @@ MalValue mal_poc_clone_object(
     return MAL_OPERATION_RESULT(mal_poc_clone_into(vm, cell, from, literal, state, values));
 }
 
+static MAL_RARELY_RUN bool mal_poc_resolve_assign_keys(
+    MalVm *vm, const MalPocPlacement *names, MalValue *keys
+) {
+    for (i32 i = 0; i < names->count; i++) {
+        if (keys[i] != 0) continue;
+        MalValue atom = 0;
+        MalValue value = mal_poc_name_key(vm, &names->names[i], &atom);
+        MalKey key;
+        if (value == 0 || !mal_vm_value_to_property_key(vm, value, &key)) return false;
+        keys[i] = key.value;
+    }
+    return true;
+}
+
+MalValue mal_poc_assign_literal(
+    MalVm *vm, const MalPocPlacement *names, MalValue *keys, const MalValue *values, i32 prefix
+) {
+    MAL_POC_HELPER_VECTOR(vm, assignLiteral, values, prefix + names->count);
+    mal_poc_stress_effect(vm);
+    if (keys[names->count - 1] == 0 && !mal_poc_resolve_assign_keys(vm, names, keys))
+        return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
+    return MAL_OPERATION_RESULT(mal_builtin_object_assign_literal(vm, values, prefix,
+        keys, values + prefix, names->count, 1));
+}
+
 /* The same without a state. `operands` are the source, the room, then each name and its value. */
 static MalValue mal_poc_clone_and_define(MalVm *vm, const MalValue *operands, i32 count) {
     MalValue result = mal_vm_op_clone_object(vm, operands[0], (u8) mal_value_to_i32(operands[1]));
@@ -9668,6 +9693,14 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         if (count != 3) abort();
         mal_poc_require_destructurable(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ASSIGN_LITERAL: {
+        if (count < 4 || !mal_value_is_int32(operands[0])) abort();
+        const i32 prefix = mal_value_to_i32(operands[0]);
+        if (prefix < 1 || prefix > count - 3 || ((count - prefix - 1) & 1)) abort();
+        const MalValue *keys = operands + prefix + 1;
+        return mal_builtin_object_assign_literal(vm, operands + 1, prefix,
+            keys, keys + 1, (count - prefix - 1) / 2, 2);
+    }
     case MAL_POC_RUNTIME_DEFINE_PROPERTY_FIELDS: {
         if (count < 3 || count > 11 || !mal_value_is_int32(operands[2])) abort();
         i32 recipe = mal_value_to_i32(operands[2]);

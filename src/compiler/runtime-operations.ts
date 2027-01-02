@@ -1681,6 +1681,18 @@ const OPERATIONS = [
 			},
 		],
 	},
+	/** Assigns the first operands normally, then sets the last source's named values in key order. */
+	{
+		name: "assignLiteral",
+		operands: atLeast(4),
+		paths: [
+			{
+				...helper("assignLiteral", row(Type.object, UNKNOWN, uses([], [U]))),
+				engine: "native",
+			},
+			{ ...dispatch(row(Type.object, UNKNOWN, uses([0], [U]))), engine: "portable" },
+		],
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

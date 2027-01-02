@@ -1859,20 +1859,21 @@ static MalValue mal_builtin_object_get_own_property_names(MalVm *vm, MalValue th
     );
 }
 
-// Store one snapshotted Object.assign value, rooting it while target property
-// resolution invokes a setter or Proxy trap.
-static bool mal_builtin_object_assign_store(
-    MalVm *vm, MalValue target, MalKey key, MalValue value
-) {
-    MalRootSpan value_span;
-    mal_gc_root(&value_span, &value, 1);
+static bool mal_builtin_object_assign_set(MalVm *vm, MalValue target, MalKey key, MalValue value) {
     bool stored = mal_vm_set_property(vm, target, key, value, target);
-    mal_gc_unroot(&value_span);
-    if (!stored) {
-        mal_error_throw_refused(vm, target, key, MAL_REFUSED_SET);
-        return false;
-    }
-    return true;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    if (stored) return true;
+    mal_error_throw_refused(vm, target, key, MAL_REFUSED_SET);
+    return false;
+}
+
+// A value from a source getter may have no other root while the target's setter runs.
+static bool mal_builtin_object_assign_store(MalVm *vm, MalValue target, MalKey key, MalValue value) {
+    MalRootSpan span;
+    mal_gc_root(&span, &value, 1);
+    bool stored = mal_builtin_object_assign_set(vm, target, key, value);
+    mal_gc_unroot(&span);
+    return stored;
 }
 
 // Copy one own enumerable key from source to target: Get (invoking a getter /
@@ -2025,20 +2026,21 @@ static bool mal_builtin_object_assign_same_shape(MalVm *vm, MalValue target_valu
     return true;
 }
 
-static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    // to = ? ToObject(target): null/undefined (or no target) throw; other
-    // primitives box.
-    if (arg_count < 1 || mal_value_is_nil(args[0])) {
+static MAL_RARELY_RUN MalValue mal_builtin_object_assign_nonobject(MalVm *vm, MalValue target) {
+    if (mal_value_is_nil(target)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object");
-        return mal_value_new_undefined();
+        return MAL_VALUE_UNDEFINED;
     }
-    MalValue target_value = args[0];
-    if (!mal_value_is_object(target_value)) {
-        target_value = mal_builtin_object_box_primitive(vm, target_value);
-    }
+    return mal_builtin_object_box_primitive(vm, target);
+}
+
+static inline MalValue mal_builtin_object_assign_target(MalVm *vm, MalValue target) {
+    return mal_value_is_object(target) ? target : mal_builtin_object_assign_nonobject(vm, target);
+}
+
+static MalValue mal_builtin_object_assign_prefix(MalVm *vm, const MalValue *args, i32 arg_count, bool native) {
+    MalValue target_value = mal_builtin_object_assign_target(vm, mal_builtin_object_arg(args, arg_count, 0));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
 
     if (arg_count == 2 && mal_builtin_object_assign_same_shape(vm, target_value, args[1]))
         return target_value;
@@ -2067,7 +2069,7 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
     MalValue roots[2] = {target_value, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
-    mal_gc_native_rooted_begin(vm);
+    if (native) mal_gc_native_rooted_begin(vm);
     MalValue ret = mal_value_new_undefined();
     bool ok = true;
 
@@ -2098,9 +2100,42 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
         ret = target_value;
     }
 
-    mal_gc_native_rooted_end(vm);
+    if (native) mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return ret;
+}
+
+static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) this_value;
+    (void) new_target;
+    (void) callee;
+    return mal_builtin_object_assign_prefix(vm, args, arg_count, true);
+}
+
+MalValue mal_builtin_object_assign_literal(
+    MalVm *vm, const MalValue *args, i32 prefix,
+    const MalValue *keys, const MalValue *values, i32 count, i32 stride
+) {
+    MalValue target = prefix == 1
+        ? mal_builtin_object_assign_target(vm, args[0])
+        : mal_builtin_object_assign_prefix(vm, args, prefix, false);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+
+    MalValue roots[] = {target, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (i32 i = 0; i < count; i++) {
+        const i32 at = i * stride;
+        const MalValue name = keys[at];
+        const MalKey key = {
+            .kind = mal_value_is_string(name) ? MAL_KEY_STRING : MAL_KEY_INDEX,
+            .value = name,
+        };
+        roots[1] = values[at];
+        if (!mal_builtin_object_assign_set(vm, roots[0], key, roots[1])) break;
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : target;
 }
 
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source) {

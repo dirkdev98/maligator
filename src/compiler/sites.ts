@@ -42,6 +42,7 @@ import type { ValueFates } from "./value-answers.ts";
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
 const CLONE_OBJECT = runtime("cloneObject");
+const ASSIGN_LITERAL = runtime("assignLiteral");
 const ENUMERATED_READ = runtime("enumeratedRead");
 const RESULT_CALL = runtime("builtinResultCall");
 const RESULT_READ = runtime("builtinResultRead");
@@ -176,6 +177,16 @@ export function isObjectCopy(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.Runtime && ir.a[index] === CLONE_OBJECT;
 }
 
+/** Whether the call takes the values of a private trailing source. */
+export function isLiteralAssign(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === ASSIGN_LITERAL;
+}
+
+/** How many arguments precede the keys and values of the last source. */
+export function assignPrefix(ir: FamilyIr, index: number): number {
+	return ir.constants[ir.a[ir.operands[ir.b[index]!]!]!]!;
+}
+
 /** The operand of an object copy that its first name is. The value of each name follows it. */
 export const COPY_NAMES = 2;
 
@@ -184,9 +195,15 @@ export function takesText(ir: FamilyIr, user: number, value: number): boolean {
 	const start = ir.b[user]!;
 	if (ir.op[user] === Op.ModuleAssign) return ir.operands[start + 2] !== value;
 	if (keepsSlots(ir, user)) return true;
-	if (!isObjectCopy(ir, user)) return false;
+	let firstName: number;
+	if (isObjectCopy(ir, user)) firstName = COPY_NAMES;
+	else if (isLiteralAssign(ir, user)) firstName = assignPrefix(ir, user) + 1;
+	else return false;
 	for (let at = 0; at < ir.c[user]!; at++)
-		if (ir.operands[start + at] === value && (at < COPY_NAMES || at % 2 !== 0))
+		if (
+			ir.operands[start + at] === value &&
+			(at < firstName || (at - firstName) % 2 !== 0)
+		)
 			return false;
 	return true;
 }
@@ -467,6 +484,7 @@ export function layoutSites(
 	// The state of each kind follows that of the one before it, so these wait their turn.
 	const elements: Array<number> = [];
 	const objects: Array<number> = [];
+	const assigns: Array<number> = [];
 	const closures: Array<number> = [];
 	const creates: Array<number> = [];
 	const keeping: Array<number> = [];
@@ -534,6 +552,7 @@ export function layoutSites(
 				if (keepsSlots(ir, index)) keeping.push(index);
 				if (ir.a[index] === KEEP_SLOTS) elements.push(index);
 				if (ir.a[index] === CLONE_OBJECT) objects.push(index);
+				else if (ir.a[index] === ASSIGN_LITERAL) assigns.push(index);
 				else if (projectedName(ir, index) >= 0) addSite(index, projectedName(ir, index));
 				else if (
 					ir.a[index] === INSTANCE_OF ||
@@ -617,6 +636,29 @@ export function layoutSites(
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.SiteTurn) turns.set(index, keyBase + keyCount++ * KEY_SIZE);
 	const placements: Array<{ row: number; count: number }> = [];
+	const placeNames = (index: number, keys: ReadonlyArray<string>) => {
+		offsets.set(index, size);
+		placements.push({ row: size, count: keys.length });
+		size += PLACEMENT_HEADER_SIZE;
+		for (const name of keys) {
+			names.push({ row: size, name });
+			size += NAME_SIZE;
+		}
+	};
+	for (const index of assigns) {
+		const keys: Array<string> = [];
+		for (let at = assignPrefix(ir, index) + 1; at < ir.c[index]!; at += 2) {
+			const key = ir.operands[ir.b[index]! + at]!;
+			keys.push(
+				ir.op[key] === Op.Number
+					? String(ir.constants[ir.a[key]!])
+					: ir.names[ir.a[key]!]!,
+			);
+		}
+		state.set(index, keyBase + keyCount * KEY_SIZE);
+		keyCount += keys.length;
+		placeNames(index, keys);
+	}
 	for (const index of keeping) {
 		const closing = closingOf(keptTextOf(ir, index));
 		const inherited = inheritedBy(ir, index);
@@ -624,18 +666,12 @@ export function layoutSites(
 			...namesKeptBy(ir, index).slice(inherited),
 			...(closing === "" ? [] : [closing]),
 		];
-		offsets.set(index, size);
 		// A receiver that the code makes itself has it in its `MalPocLayout`.
 		if (ir.a[index] === KEEP_SLOTS) {
 			state.set(index, keyBase + keyCount * KEY_SIZE);
 			keyCount += inherited > 0 ? 2 : 1;
 		}
-		placements.push({ row: size, count: kept.length });
-		size += PLACEMENT_HEADER_SIZE;
-		for (const name of kept) {
-			names.push({ row: size, name });
-			size += NAME_SIZE;
-		}
+		placeNames(index, kept);
 	}
 	// One row and key per distinct string: the key caches the interned string, which
 	// every operation producing that text may share.

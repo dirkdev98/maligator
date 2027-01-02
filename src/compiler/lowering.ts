@@ -333,8 +333,10 @@ import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
 import { emitDispatch, SHARED_BODIES } from "./shared-code.ts";
 import {
+	assignPrefix,
 	COPY_NAMES,
 	definesConstantName,
+	isLiteralAssign,
 	isObjectCopy,
 	isOnInstance,
 	inheritedBy,
@@ -12504,6 +12506,20 @@ function encode<Relocation>(
 						callRuntime(index, a, b, c);
 						if (targets !== undefined) branchOnBoolean(targets);
 					}
+					return;
+				}
+				if (isLiteralAssign(ir, index)) {
+					const prefix = assignPrefix(ir, index);
+					storeArguments(b + 1, prefix);
+					for (let at = prefix + 2, out = prefix; at < c; at += 2, out++)
+						asm.storeFrame(readBoxed(ir.operands[b + at]!, T0), vectorWord(out));
+					stateAddress(ARG2, sites.state.get(index)!);
+					asm.frameAddress(ARG3, vectorBase);
+					asm.constant32(ARG4, prefix);
+					callHelper(HELPERS.assignLiteral, (to) =>
+						siteAddress(to, sites.offsets.get(index)!),
+					);
+					helperResult();
 					return;
 				}
 				if (isObjectCopy(ir, index)) {

@@ -20,11 +20,13 @@ import {
 	madeOf,
 } from "./fields.ts";
 import { makeConstant } from "./folding.ts";
+import { GraphWriter } from "./graph-writer.ts";
 import {
 	compact,
 	FamilyFlag,
 	Forwarding,
 	forEachValueOperand,
+	isArrayIndex,
 	hasFamilyFlag,
 	isConstantPrivateName,
 	lacksFamilyFlag,
@@ -34,6 +36,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
+import { isLockedFunction } from "./locked-paths.ts";
 import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Fate } from "./value-answers.ts";
@@ -173,6 +176,84 @@ function takeBuiltinRecords(analysis: FamilyAnalysis): FamilyIr {
 	return graph === undefined ? ir : compact(graph);
 }
 
+/** Fields of an unobserved final source are already evaluated when assign starts copying. */
+function takeAssignSources(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
+	if (
+		!ir.fixedBuiltins ||
+		lacksFamilyFlag(ir, FamilyFlag.objects) ||
+		lacksFamilyFlag(ir, FamilyFlag.methodCalls) ||
+		!ir.names.includes("assign")
+	)
+		return ir;
+	let writer: GraphWriter | undefined;
+	for (let block = 0; block < ir.blocks; block++) {
+		const start = ir.blockStart[block]!;
+		const limit = ir.blockStart[block + 1]!;
+		let added = 0;
+		for (let call = start; call < limit; call++) {
+			const first = ir.b[call]!;
+			const count = ir.c[call]!;
+			if (ir.op[call] !== Op.CallMethod || count < 3) continue;
+			const callee = ir.a[call]!;
+			const receiver = ir.operands[first]!;
+			if (
+				ir.op[callee] !== Op.GetNamed ||
+				ir.names[ir.b[callee]!] !== "assign" ||
+				ir.a[callee] !== receiver ||
+				ir.op[receiver] !== Op.Global ||
+				ir.names[ir.a[receiver]!] !== "Object" ||
+				!isLockedFunction(ir, callee)
+			)
+				continue;
+			// A literal target can append the trailing source through a single shape transition.
+			if (count > 3 && ir.op[ir.operands[first + 1]!] === Op.Object) continue;
+			const last = first + count - 1;
+			const maker = ir.operands[last]!;
+			if (ir.op[maker] !== Op.Object) continue;
+			const { userStart, users } = analysis.uses;
+			if (
+				userStart[maker]! + 1 !== userStart[maker + 1] ||
+				users[userStart[maker]!] !== call
+			)
+				continue;
+			const names = literalNames(ir, maker);
+			if (names === undefined || names.length === 0) continue;
+			const fields = new Map(
+				names.map((name, at) => [name, ir.operands[ir.b[maker]! + at]!] as const),
+			);
+			// Redefinition keeps the first insertion position. All indices precede the names.
+			const indices: Array<number> = [];
+			const named: Array<string> = [];
+			for (const key of fields.keys()) {
+				if (isArrayIndex(key)) indices.push(Number(key));
+				else named.push(key);
+			}
+			const keys = [...indices.sort((a, b) => a - b), ...named];
+
+			const edit = (writer ??= new GraphWriter(toGraph(ir)));
+			const { graph } = edit;
+			const keyOps = keys.map((key) => {
+				const at = edit.operation(Op.Undefined, ir.position[call]!);
+				makeConstant(graph, at, key);
+				return at;
+			});
+			graph.blocks[block]!.splice(call - start + added, 0, ...keyOps);
+			added += keyOps.length;
+
+			makeConstant(graph, maker, count - 2);
+			graph.op[call] = Op.Runtime;
+			graph.a[call] = runtime("assignLiteral");
+			graph.b[call] = graph.operands.length;
+			graph.operands.push(maker, ...ir.operands.subarray(first + 1, last));
+			for (let i = 0; i < keys.length; i++)
+				graph.operands.push(keyOps[i]!, fields.get(String(keys[i]))!);
+			graph.c[call] = graph.operands.length - graph.b[call]!;
+		}
+	}
+	return writer === undefined ? ir : compact(writer.graph);
+}
+
 /** A call through a mutable global and its member keeps both reads in source order. */
 function guardedBuiltin(ir: FamilyIr, call: number) {
 	if (ir.fixedBuiltins) return undefined;
@@ -206,6 +287,7 @@ export function takeLiteralsApart(
 	{ revisits }: { readonly revisits: OptionalRevisits },
 ): FamilyAnalysis {
 	analysis = analysis.replace(takeBuiltinRecords(analysis));
+	analysis = analysis.replace(takeAssignSources(analysis));
 	let pending: Array<number> | undefined;
 	for (;;) {
 		const { ir, exposed } = takeLiteralGraph(analysis, revisits, pending);

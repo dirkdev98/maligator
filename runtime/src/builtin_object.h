@@ -14,6 +14,10 @@ bool mal_builtin_object_create_matches(MalVm *vm, MalValue callee);
 
 /** Object.assign with an unobservable fresh ordinary target and one source. */
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source);
+/** Assigns normal sources before the final source's pre-evaluated keys and values. */
+MalValue mal_builtin_object_assign_literal(
+    MalVm *vm, const MalValue *args, i32 prefix,
+    const MalValue *keys, const MalValue *values, i32 count, i32 stride);
 
 /** Pure SameValue comparison after the locked Object.is property seam. */
 

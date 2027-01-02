@@ -180,6 +180,7 @@ const Runtime = {
 	construct: runtime("construct"),
 	deleteGlobal: runtime("deleteGlobal"),
 	countedCall: runtime("countedCall"),
+	assignLiteral: runtime("assignLiteral"),
 	definePropertyFields: runtime("definePropertyFields"),
 	deleteProperty: runtime("deleteProperty"),
 	directEval: runtime("directEval"),
@@ -2032,6 +2033,15 @@ class FlowReader {
 				if (position === (ir.a[index] === Runtime.objectSpread ? 1 : 0))
 					uses.push({ ...at, kind: "[", key: UNKNOWN });
 				else uses.push({ ...at, kind: "!", why: "converted or copied" });
+				return;
+			case Runtime.assignLiteral:
+				if (position === 1) {
+					uses.push({ ...at, kind: "=", name: ANY_METHOD, value: UNKNOWN });
+					reach(base + index);
+				} else if (position > 1 && position <= numberAt(ir, ir.operands[start]!))
+					uses.push({ ...at, kind: "[", key: UNKNOWN });
+				else if ((behavior & ~Operand.reads) !== 0)
+					uses.push({ ...at, kind: "!", why: "stored on the target" });
 				return;
 			case Runtime.definePropertyFields: {
 				const { fields, callee } = describedFields(ir, index);

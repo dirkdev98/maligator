@@ -182,6 +182,7 @@ const LOOSE = "";
 const MAYBE = "\t";
 
 const Runtime = {
+	assignLiteral: runtime("assignLiteral"),
 	cloneObject: runtime("cloneObject"),
 	definePrivate: runtime("definePrivate"),
 	defineField: runtime("defineField"),
@@ -350,6 +351,14 @@ export function describeLayouts(
 						addField(names, stringOf(operands[first + at]!));
 					literals.set(index, names);
 					parts[index] = LITERAL;
+				} else if (a[index] === Runtime.assignLiteral) {
+					const target = operands[first + 1]!;
+					if (literals.has(target)) addToLiteral(target, index, LOOSE);
+					const prefix = ir.constants[a[operands[first]!]!]!;
+					for (let source = 2; source <= prefix; source++) {
+						const value = operands[first + source]!;
+						if (op[value] === Op.Object) merged.add(value);
+					}
 				} else if (
 					c[index]! > 0 &&
 					literals.has(operands[first]!) &&
@@ -477,6 +486,8 @@ function addsOf(
 			}
 			case Op.Runtime:
 				if (CONSTRUCTS_PARENT.has(a[index]!)) return PARENT;
+				if (a[index] === Runtime.assignLiteral)
+					return isOnInstance(ir, operands[b[index]! + 1]!) ? LOOSE : undefined;
 				if (a[index] !== Runtime.defineField && a[index] !== Runtime.definePrivate)
 					return undefined;
 				if (!isOnInstance(ir, operands[b[index]!]!)) return undefined;

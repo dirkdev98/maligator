@@ -1070,6 +1070,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_TRY_INSTALL_MODULE_DATA,
     MAL_POC_RUNTIME_FRAME_TEXT_APPEND,
     MAL_POC_RUNTIME_FRAME_TEXT_FINISH,
+    MAL_POC_RUNTIME_ASSIGN_LITERAL,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1478,6 +1479,13 @@ void mal_poc_set_element_in_runtime(MalVm *vm, MalValue object, MalValue key, Ma
  */
 MalValue mal_poc_clone_object(
     MalVm *vm, MalValue source, const MalPocLiteral *literal, MalPocCopyState *state, const MalValue *values);
+/**
+ * `Object.assign` of `prefix` values, the target first, and then of a literal whose fields nobody
+ * else sees: `names` in the order of its keys, with a value after the others for each. `keys`
+ * caches them.
+ */
+MalValue mal_poc_assign_literal(
+    MalVm *vm, const MalPocPlacement *names, MalValue *keys, const MalValue *values, int32_t prefix);
 /** Defines plain data under a key that is the same string each time `site` is used. */
 MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
 /*
