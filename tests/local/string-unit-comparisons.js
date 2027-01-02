@@ -26,6 +26,23 @@ function equalAt(subject, index) {
 	return [subject[index] === "a", subject[index] !== "a", subject[index] === "\u2019"];
 }
 
+// Called with strings only, so the test of the element needs no value.
+function hasUnit(text, index) {
+	if (text[index]) return "unit";
+	return "nothing";
+}
+
+function countUnits(text) {
+	let index = 0;
+	while (text[index]) index++;
+	return index;
+}
+
+function lacksUnit(text, index) {
+	if (!text?.[index]) return "nothing";
+	return text[index];
+}
+
 function wideUnits(text) {
 	let quotes = 0;
 	let ellipses = 0;
@@ -80,6 +97,33 @@ results["arrays, array-likes and boxed strings answer through the element read"]
 	equalAt([new String("a")], 0),
 ];
 
+results["every unit inside the string is truthy"] = [
+	hasUnit("\0", 0),
+	hasUnit("0", 0),
+	hasUnit("\ud83d\ude00", 1),
+	hasUnit(rope, 3),
+	hasUnit(rope.slice(3, 20), 16),
+	countUnits("a\0b"),
+	countUnits("\u2019" + rope),
+	lacksUnit("abc", 2),
+];
+
+results["a test outside the string finds nothing"] = [
+	hasUnit("", 0),
+	hasUnit("abc", 3),
+	hasUnit("abc", -1),
+	hasUnit("abc", 2 ** 31),
+	hasUnit("abc", 0.5),
+	hasUnit("abc", NaN),
+	hasUnit("abc", -0),
+	hasUnit("abc", "1"),
+	hasUnit("abc", "length"),
+	hasUnit("", "length"),
+	lacksUnit("abc", 3),
+	lacksUnit(undefined, 0),
+	lacksUnit(null, 0),
+];
+
 const getterEvents = [];
 Object.defineProperty(String.prototype, "3", {
 	configurable: true,
@@ -100,6 +144,9 @@ results["an inherited indexed getter answers out-of-range reads"] = [
 	equalAt("abc", 3),
 	equalAt("abcd", 3),
 	equalAt("abc", -1),
+	hasUnit("abc", 3),
+	hasUnit("abcd", 3),
+	hasUnit("abc", -1),
 	getterEvents,
 ];
 delete String.prototype["3"];

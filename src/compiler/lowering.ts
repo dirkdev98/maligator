@@ -10638,6 +10638,28 @@ function encode<Relocation>(
 			});
 		});
 	};
+	const canTestStringElement = (index: number) => {
+		if (ir.op[index] !== Op.GetElement || current.loop !== undefined) return false;
+		const receiver = ir.a[index]!;
+		const { userStart } = analysis.uses;
+		return (
+			(current.types[receiver]! & ~NULLISH) === Type.string &&
+			!leavesAfter(receiver) &&
+			userStart[index + 1]! - userStart[index]! === 1 &&
+			ir.op[index + 1] === Op.Branch &&
+			ir.a[index + 1] === index &&
+			ir.b[index + 1] !== ir.c[index + 1]
+		);
+	};
+	/** A String's own indexed unit is always truthy, regardless of how its text is stored. */
+	const testStringElement = (index: number, a: number, b: number) => {
+		const other = asm.label();
+		openString(ARG3, a, readBoxed(a, T1), other);
+		const key = elementIndex(b, other).reg;
+		asm.load32(LOADED, ARG3, STRING_LENGTH_OFFSET);
+		asm.branch32("lo", key, LOADED, edgeLabel(ir.b[index + 1]!));
+		asm.bind(other);
+	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number, found?: FoundView) => {
 		if (current.loop !== undefined && ir.op[index] === Op.GetElement) {
@@ -13905,6 +13927,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.GetElement:
+				if (canTestStringElement(index)) testStringElement(index, a, b);
 				emitElementRead(index, a, b);
 				return;
 			case Op.PresentElement:
@@ -14236,7 +14259,8 @@ function encode<Relocation>(
 				const fused = body.fused[a] === 1;
 				if (fused ? keepsOpened(a) : locationOf(a) >= 0) {
 					const held = stillOpen();
-					passOn(held, block, b);
+					// A direct string test reaches this edge before the full element read.
+					if (!canTestStringElement(a)) passOn(held, block, b);
 					passOn(held, block, c);
 				}
 				if (fused) {
