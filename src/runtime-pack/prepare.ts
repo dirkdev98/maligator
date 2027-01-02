@@ -862,6 +862,10 @@ function unitCompiler(
 				// The bitcode carries what the preprocessor and the front end decided.
 				...compileArguments.filter((argument) => /^-[fmO]/.test(argument)),
 				...ENGINE_INLINE_LIMITS.flatMap((limit) => ["-mllvm", limit]),
+				// Functions with the same body share it. Clang only does so when asked, and only
+				// here is all of the engine in one module.
+				"-Xclang",
+				"-fmerge-functions",
 				"-Wno-override-module",
 				"-c",
 				"-x",
