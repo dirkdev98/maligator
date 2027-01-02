@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ascii.h"
 #include "gc.h"
 #include "checked_size.h"
 #include "key.h"
@@ -2149,6 +2150,42 @@ static MalStringRopeEquality mal_string_rope_equals_segment(
         if (count == 0) return MAL_STRING_ROPE_EQUAL;
         node = pending[--count];
     }
+}
+
+bool mal_string_has_ascii_units(const MalString *string, const char *ascii) {
+    usize length = mal_string_length(string);
+    if (length == 0) return true;
+    if (string->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        if (string->latin1) {
+            return memcmp(string->storage == MAL_STRING_STORAGE_INLINE
+                ? mal_string_inline_latin1(string) : string->latin1_units, ascii, length) == 0;
+        }
+        for (usize i = 0; i < length; i++) {
+            if (mal_string_flat_code_unit_at(string, i) != (c16) (u8) ascii[i]) return false;
+        }
+        return true;
+    }
+    MalStringIterator iterator;
+    MalStringSegment segment;
+    mal_string_iterator_init(&iterator, string, 0, length);
+    usize offset = 0;
+    bool equal = true;
+    while (mal_string_iterator_next(&iterator, &segment)) {
+        if (segment.latin1) {
+            equal = memcmp(segment.latin1_units, ascii + offset, segment.length) == 0;
+        } else {
+            for (usize i = 0; i < segment.length; i++) {
+                if (segment.utf16_units[i] != (c16) (u8) ascii[offset + i]) {
+                    equal = false;
+                    break;
+                }
+            }
+        }
+        if (!equal) break;
+        offset += segment.length;
+    }
+    mal_string_iterator_dispose(&iterator);
+    return equal;
 }
 
 bool mal_string_equals_same_length(const MalString *left, const MalString *right) {
