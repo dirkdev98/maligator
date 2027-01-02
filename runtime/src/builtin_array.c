@@ -898,30 +898,31 @@ static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, f64 length)
     return true;
 }
 
-/**
- * Fill a fresh Array from `source` when `method` is the current realm's
- * Set.prototype.values over a Set and its iterator's next is still the builtin:
- * that iterator visits the live members in insertion order, and appending them
- * runs no code that could observe the skipped iterator.
- */
-static bool mal_builtin_array_copy_set_members(
-    MalVm *vm, MalValue method, MalValue source, MalArrayObject *fresh
+// Once the ordinary Set iteration protocol is established, no code can observe
+// the skipped iterator or change the order of its members while we copy them.
+static __attribute__((noinline)) MalArrayObject *mal_builtin_array_copy_set_members(
+    MalVm *vm, MalSetObject *set
 ) {
-    if (method != vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_VALUES] ||
-        !mal_value_is_set_object(source) || !mal_vm_collection_iteration_intact(vm)) {
-        return false;
+    u32 count = (u32) mal_set_object_size(set);
+    if (count > MAL_ARRAY_DENSE_MAX) return nullptr;
+
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    MalSetIter members = {.storage = set->entries};
+    if (count == 0) return mal_array_object_new_with_length(&vm->heap, prototype, 0);
+    if (count <= 4) {
+        MalValue values[4];
+        for (u32 i = 0; i < count; i++) {
+            if (!mal_set_iter_next_member(&members, &values[i])) abort();
+        }
+        // The source is rooted across the result allocation and owns every member.
+        return mal_array_object_new_from_values(&vm->heap, prototype, values, count);
     }
-    MalSetObject *set = mal_value_to_set_object(source);
-    if (!mal_array_object_fresh_dense_reserve_exact(fresh, (u32) mal_set_object_size(set))) {
-        return false;
-    }
-    MalSetIter members;
-    mal_set_iter_init(&members, set->entries);
+    MalArrayObject *fresh = mal_array_object_new_reserved(&vm->heap, prototype, count);
     MalValue member;
     while (mal_set_iter_next_member(&members, &member)) {
-        if (!mal_array_object_fresh_dense_append(fresh, member)) abort();
+        mal_array_object_fresh_dense_append_reserved(fresh, member);
     }
-    return true;
+    return fresh;
 }
 
 static void mal_builtin_array_from_store_plain(MalValue array, u32 index, MalValue value) {
@@ -972,14 +973,22 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     // common case (this=undefined/null or exactly %Array%): A is a fresh plain
     // array, and Construct(%Array%) is observably identical to ArrayCreate.
     MalValue ctor = this_value;
-    bool is_ctor = mal_vm_is_constructor(vm, ctor);
-    bool plain_mode = !is_ctor || ctor == vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR];
+    bool plain_mode = ctor == vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] ||
+        !mal_vm_is_constructor(vm, ctor);
 
     // GetMethod(items, @@iterator) does GetV → ToObject(items); a null/undefined
     // source therefore throws a TypeError before anything else.
     if (mal_value_is_nil(source)) {
         mal_error_throw_not_iterable(vm, source);
         return mal_value_new_undefined();
+    }
+
+    if (plain_mode && mal_value_is_undefined(map_fn) && mal_value_is_set_object(source) &&
+        mal_vm_collection_iteration_intact(vm) &&
+        mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]) &&
+        mal_vm_has_deferred_intrinsic_prototype(vm, mal_value_to_object(source), MAL_INTRINSIC_SET_PROTOTYPE)) {
+        MalArrayObject *copy = mal_builtin_array_copy_set_members(vm, mal_value_to_set_object(source));
+        if (copy != nullptr) return mal_value_from_array_object(copy);
     }
 
     // Nothing can observe the iteration of such an Array, which gives undefined for a hole.
@@ -1008,6 +1017,12 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     MalPreparedCallback mapper;
 
     if (mal_value_is_callable(method)) {
+        if (plain_mode && mal_value_is_undefined(map_fn) &&
+            method == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_VALUES] &&
+            mal_value_is_set_object(source) && mal_vm_collection_iteration_intact(vm)) {
+            MalArrayObject *copy = mal_builtin_array_copy_set_members(vm, mal_value_to_set_object(source));
+            if (copy != nullptr) return mal_value_from_array_object(copy);
+        }
         MalRootSpan method_span;
         mal_gc_root(&method_span, &method, 1);
         MalValue a;
@@ -1023,12 +1038,6 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
             a = c.value;
         }
 
-        if (plain_mode && mal_value_is_undefined(map_fn) &&
-            mal_builtin_array_copy_set_members(
-                vm, method, source, mal_value_to_array_object(a))) {
-            mal_gc_unroot(&method_span);
-            return a;
-        }
         MalIteratorRecord record;
         bool got_iterator = mal_vm_get_iterator_from_method(
             vm, source, method, &record);
