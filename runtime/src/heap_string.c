@@ -2153,27 +2153,14 @@ bool mal_string_has_ascii_units(const MalString *string, const char *ascii) {
     return equal;
 }
 
-bool mal_string_equals_same_length(const MalString *left, const MalString *right) {
-    // Computing a missing hash adds an unnecessary full pass before comparison.
-    if (left->hash_valid && right->hash_valid && left->hash != right->hash) {
-        return false;
-    }
-    // Empty external strings can have a null payload pointer; memcmp requires valid pointers.
-    if (left->length == 0) return true;
-    if (left->storage < MAL_STRING_STORAGE_DEPENDENT &&
-        right->storage < MAL_STRING_STORAGE_DEPENDENT) {
-        MAL_PERF_COUNT(string_memcmp_calls);
-        MAL_PERF_ADD(string_memcmp_code_units, left->length);
-        // Identifiers and keys are short; a library memcmp call costs more than the compare.
-        if (left->latin1 && right->latin1 && left->length <= 16) {
-            return mal_string_short_latin1_equal(
-                mal_string_flat_latin1_units(left), mal_string_flat_latin1_units(right),
-                left->length);
-        }
-        MalStringSegment a = mal_string_leaf_segment(left, 0, left->length);
-        MalStringSegment b = mal_string_leaf_segment(right, 0, right->length);
-        return mal_string_segments_equal(&a, &b, 0, left->length);
-    }
+static __attribute__((noinline)) bool mal_string_flat_equal(const MalString *left, const MalString *right) {
+    MalStringSegment a = mal_string_leaf_segment(left, 0, left->length);
+    MalStringSegment b = mal_string_leaf_segment(right, 0, right->length);
+    return mal_string_segments_equal(&a, &b, 0, left->length);
+}
+
+/** When at least one of them isn't flat. Apart for its frame, which has room for a walk. */
+static __attribute__((noinline)) bool mal_string_ropes_equal(const MalString *left, const MalString *right) {
     // Keys built by concatenation are compared against flat queries and atoms.
     if (left->storage < MAL_STRING_STORAGE_DEPENDENT ||
         right->storage < MAL_STRING_STORAGE_DEPENDENT) {
@@ -2191,6 +2178,25 @@ bool mal_string_equals_same_length(const MalString *left, const MalString *right
     MAL_PERF_COUNT(string_memcmp_calls);
     MAL_PERF_ADD(string_memcmp_code_units, left->length);
     return mal_string_compare_prefix(left, right, left->length, true) == 0;
+}
+
+bool mal_string_equals_same_length(const MalString *left, const MalString *right) {
+    // Computing a missing hash adds an unnecessary full pass before comparison.
+    if (left->hash_valid && right->hash_valid && left->hash != right->hash) {
+        return false;
+    }
+    // Empty external strings can have a null payload pointer; memcmp requires valid pointers.
+    if (left->length == 0) return true;
+    if (left->storage >= MAL_STRING_STORAGE_DEPENDENT || right->storage >= MAL_STRING_STORAGE_DEPENDENT)
+        return mal_string_ropes_equal(left, right);
+    MAL_PERF_COUNT(string_memcmp_calls);
+    MAL_PERF_ADD(string_memcmp_code_units, left->length);
+    // Identifiers and keys are short; a library memcmp call costs more than the compare.
+    if (left->latin1 && right->latin1 && left->length <= 16) {
+        return mal_string_short_latin1_equal(
+            mal_string_flat_latin1_units(left), mal_string_flat_latin1_units(right), left->length);
+    }
+    return mal_string_flat_equal(left, right);
 }
 
 i32 mal_string_compare(const MalString *left, const MalString *right) {
