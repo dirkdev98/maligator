@@ -412,6 +412,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	OBJECT_FIELDS_BESIDE_BIT: "__builtin_ctzll(MAL_OBJECT_FIELDS_BESIDE)",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ROWS_OFFSET: "offsetof(MalTable, entries)",
+	TABLE_SLOT_CAPACITY_OFFSET: "offsetof(MalTable, slot_capacity)",
+	TABLE_SMALL_MIN_CAPACITY: "MAL_TABLE_SMALL_MIN_CAPACITY",
 	TABLE_ROW_SIZE: "sizeof(MalTableEntry)",
 	TABLE_ROW_VALUE_OFFSET: "offsetof(MalTableEntry, payload)",
 	TABLE_KIND_SHIFT: "MAL_TABLE_KIND_SHIFT",

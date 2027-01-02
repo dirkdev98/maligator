@@ -8,6 +8,7 @@ typedef struct MalTableIndexOrder MalTableIndexOrder;
 typedef struct MalSymbol MalSymbol;
 
 #define MAL_TABLE_KIND_SHIFT 48
+#define MAL_TABLE_SMALL_MIN_CAPACITY 4
 #define MAL_TABLE_KIND_MASK (UINT64_C(3) << MAL_TABLE_KIND_SHIFT)
 #define MAL_TABLE_INDEX (UINT64_C(1) << MAL_TABLE_KIND_SHIFT)
 #define MAL_TABLE_STRING (UINT64_C(2) << MAL_TABLE_KIND_SHIFT)

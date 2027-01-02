@@ -59,9 +59,12 @@ import {
 	PROPERTY_ROW_SIZE,
 	PROPERTY_ROW_SLOT_OFFSET,
 	PROPERTY_ROW_STORABLE_OFFSET,
+	PlainIntrinsic,
 	PlainVm,
 	RealmHeapType,
+	RealmIntrinsic,
 	RealmVm,
+	SEMANTIC_EPOCH_INITIAL,
 	SHAPE_ADDRESS_SHIFT,
 	SITE_OWN_FIELD_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
@@ -81,6 +84,8 @@ import {
 	TABLE_ROW_SIZE,
 	TABLE_ROW_STATE_BITS,
 	TABLE_ROW_VALUE_OFFSET,
+	TABLE_SLOT_CAPACITY_OFFSET,
+	TABLE_SMALL_MIN_CAPACITY,
 	TABLE_STORE_FLAGS,
 	TABLE_SYMBOLS,
 	VM_ANCESTRY_HEADS_OFFSET,
@@ -206,28 +211,37 @@ function openShape(
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
 }
 
-/**
- * ROW = the row under the number `key` in the table of the object in CELL, which has a record.
- * An object that got its numbers in order has each as far from the first row as it counts from
- * that one's. Goes to `unknown` for a row anywhere else or with more than a plain value, and
- * with `stores` also when the table has to know of a store.
- */
-export function requireNumberedRow(
+/** ROW = the record of the ordinary object in CELL, which has one. */
+function openNumberedRecord(
 	asm: Machine,
-	{ roles: { CELL, LOADED, ROW, TAG } }: SharedCodeTarget,
-	key: General,
-	stores: boolean,
-	unknown: Label,
+	{ roles: { CELL, LOADED, ROW } }: SharedCodeTarget,
 ): void {
 	const embedded = asm.label();
 	const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
-	// Negative numbers name strings, even if their low bits match an indexed row.
-	asm.branchUnlessIndex(key, unknown);
 	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 	asm.add64Immediate(ROW, CELL, OBJECT_STORAGE_OFFSET);
 	asm.branchBit(LOADED, external, false, asm.near(embedded));
 	asm.load64(ROW, ROW, 0);
 	asm.bind(embedded);
+}
+
+/**
+ * ROW = the plain numbered row at `key` for the recorded object in CELL. Consecutive
+ * keys can be found by their distance from the first row's key. If both directions
+ * are outside the table, `outside` receives its row count in TAG.
+ */
+export function requireNumberedRow(
+	asm: Machine,
+	target: SharedCodeTarget,
+	key: General,
+	stores: boolean,
+	unknown: Label,
+	outside = unknown,
+): void {
+	const { LOADED, ROW, TAG } = target.roles;
+	// Negative numbers name strings, even if their low bits match an indexed row.
+	asm.branchUnlessIndex(key, unknown);
+	openNumberedRecord(asm, target);
 	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
 	asm.branchZero64(ROW, true, unknown);
 	if (stores) {
@@ -239,14 +253,46 @@ export function requireNumberedRow(
 	asm.load64(ROW, ROW, TABLE_ROWS_OFFSET);
 	asm.load32(LOADED, ROW, 0);
 	asm.sub32(LOADED, key, LOADED);
-	// Unsigned, a number below the first one is past every count.
-	asm.branch32("hs", LOADED, TAG, unknown);
+	const within = asm.label();
+	asm.branch32("lo", LOADED, TAG, asm.near(within));
+	asm.negate32(LOADED, LOADED);
+	asm.branch32("hs", LOADED, TAG, outside);
+	asm.bind(within);
 	asm.add64Shifted(ROW, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
 	asm.load64(TAG, ROW, 0);
 	asm.branch32("ne", TAG, key, unknown);
 	asm.shiftRight64(TAG, TAG, TABLE_KIND_SHIFT);
 	asm.lowBits32(TAG, TAG, TABLE_ROW_STATE_BITS);
 	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
+}
+
+/** Returns undefined for a number outside a consecutive table when no prototype can supply it. */
+export function emitNumberedAbsence(
+	asm: Machine,
+	target: SharedCodeTarget,
+	unknown: Label,
+): void {
+	const { realms, roles } = target;
+	const { LOADED, RET, ROW, TAG, VM } = roles;
+	asm.branch32Immediate("ls", TAG, TABLE_SMALL_MIN_CAPACITY, unknown);
+	openNumberedRecord(asm, target);
+	asm.load64(LOADED, ROW, STORAGE_OVERFLOW_OFFSET);
+	asm.load32(TAG, LOADED, TABLE_SLOT_CAPACITY_OFFSET);
+	asm.branchZero32(TAG, false, unknown);
+	const absent = asm.label();
+	asm.load64(LOADED, ROW, STORAGE_PROTOTYPE_OFFSET);
+	asm.branchZero64(LOADED, true, asm.near(absent));
+	asm.loadFar64(TAG, VM, (realms ? RealmVm : PlainVm).arrayElementsEpoch);
+	asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, unknown);
+	if (realms) {
+		asm.loadFar64(TAG, VM, RealmVm.intrinsics);
+		asm.load64(TAG, TAG, RealmIntrinsic.objectPrototype);
+	} else asm.loadFar64(TAG, VM, PlainIntrinsic.objectPrototype);
+	asm.payload(TAG, TAG);
+	asm.branch64("ne", TAG, LOADED, unknown);
+	asm.bind(absent);
+	asm.constant64(RET, Value.undefined);
+	asm.returnFromShared();
 }
 
 /**

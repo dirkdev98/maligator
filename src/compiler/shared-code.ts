@@ -177,6 +177,7 @@ import type { Intrinsic } from "./abi.ts";
 import { EntryArgument } from "./machine.ts";
 import type { General, Label, Machine, Roles } from "./machine.ts";
 import {
+	emitNumberedAbsence,
 	findPropertyRow,
 	requireChainOfRow,
 	requireMissing,
@@ -723,9 +724,12 @@ export function emitElementRead(
 	} else asm.jump(miss);
 
 	asm.bind(recorded);
-	requireNumberedRow(asm, target, key, false, miss);
+	const outside = asm.label();
+	requireNumberedRow(asm, target, key, false, miss, asm.near(outside));
 	asm.load64(RET, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
+	asm.bind(outside);
+	emitNumberedAbsence(asm, target, miss);
 
 	if (readsText) {
 		asm.bind(text);

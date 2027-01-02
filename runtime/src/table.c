@@ -13,7 +13,6 @@
 #include "./profile.h"
 #include "./property_store.h"
 
-#define MAL_TABLE_SMALL_MIN_CAPACITY 4
 #define MAL_TABLE_EMPTY (-1)
 
 #define MAL_TABLE_HASH_SHIFT 58

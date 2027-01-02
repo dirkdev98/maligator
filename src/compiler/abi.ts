@@ -852,6 +852,9 @@ export const TABLE_SYMBOLS = 4;
 /** `MalTable`'s u32 count of rows, and where those are. */
 export const TABLE_COUNT_OFFSET = 24;
 export const TABLE_ROWS_OFFSET = 48;
+/** Without a hash index, a table above the small limit has consecutive numeric rows. */
+export const TABLE_SLOT_CAPACITY_OFFSET = 16;
+export const TABLE_SMALL_MIN_CAPACITY = 4;
 /**
  * A `MalTableEntry`: a word with the address of the name, whose upper half says from
  * `TABLE_KIND_SHIFT` on what the row is, and then the value.
