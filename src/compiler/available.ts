@@ -1,4 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
+import { STRING_BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import { effectsOf, isPure } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
@@ -158,9 +159,20 @@ function effectsWhere(
 	const readsLocked = (index: number) =>
 		(graph.op[index] === Op.GetNamed || graph.op[index] === Op.Global) &&
 		lockedKind(graph, index) !== undefined;
+	const readsStringMethod = (index: number) =>
+		graph.op[index] === Op.GetNamed &&
+		graph.fixedBuiltins === true &&
+		STRING_BUILTINS.has(graph.names[graph.b[index]!]!) &&
+		analysis.kindsIn(graph.a[index]!, block) === Type.string;
 	return (index, isOwnData) => {
 		block = blockOf[index]!;
-		if (bounded.has(index) || refusesNothing(index) || readsLocked(index)) return 0;
+		if (
+			bounded.has(index) ||
+			refusesNothing(index) ||
+			readsLocked(index) ||
+			readsStringMethod(index)
+		)
+			return 0;
 		return effectsOf(graph, index, isOwnData ? ownDataFacts : facts);
 	};
 }

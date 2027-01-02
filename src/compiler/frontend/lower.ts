@@ -470,6 +470,10 @@ class FunctionLowering {
 	#resources: Resources | undefined;
 	/** By the method that a call is about to use: the operation to use for that instead. */
 	#fastCalls: Map<number, RuntimeName> | undefined;
+	/** The reads of `concat` from the texts that `#isText` knows. */
+	#textMethods: Set<number> | undefined;
+	/** What `#joinText` made. */
+	#joined: Set<number> | undefined;
 	/** What to call for each `UNREAD` on the stack that is the function of a call. */
 	#known: Array<number | GeneratedCall> | undefined;
 	/** The local that functions wait for until its declaration gives it the last one. */
@@ -1074,6 +1078,8 @@ class FunctionLowering {
 					const fastCall =
 						receiver === undefined ? singleArgumentMethodCall(name) : undefined;
 					if (fastCall) (this.#fastCalls ??= new Map()).set(value, fastCall);
+					if (name === "concat" && this.#isText(stack[height - 1]!))
+						(this.#textMethods ??= new Set()).add(value);
 					stack[height++] = value;
 					break;
 				}
@@ -3311,6 +3317,7 @@ class FunctionLowering {
 			);
 		const receiver = stack[height - 1]!;
 		const method = stack[height]!;
+		if (this.#textMethods?.has(method)) return this.#joinText(position, height, count);
 		const fastCall = count === 1 ? this.#fastCalls?.get(method) : undefined;
 		if (fastCall)
 			return emitRuntime(builder, fastCall, position, [
@@ -3327,6 +3334,30 @@ class FunctionLowering {
 			builder.operandList(valuesOf(stack, height, count + 1)),
 			count + 1,
 		);
+	}
+
+	/** Whether a value is a literal or what `#joinText` made of one. */
+	#isText(value: number): boolean {
+		return (
+			this.#family.context.fixedBuiltins &&
+			(this.#joined?.has(value) === true || this.#builder.operation(value) === Op.String)
+		);
+	}
+
+	/**
+	 * Calls `concat` on a literal by adding each argument to the text. Compilers that target
+	 * ES5 write a template as `"".concat(a, "-").concat(b)`, and the additions let the whole
+	 * chain be joined at once.
+	 */
+	#joinText(position: number, height: number, count: number): number {
+		const builder = this.#builder;
+		let text = this.#stack[height - 1]!;
+		for (const value of valuesOf(this.#stack, height + 1, count)) {
+			const part = emitRuntime(builder, "templatePart", position, [value]);
+			text = builder.emit(Op.Add, position, text, part);
+		}
+		(this.#joined ??= new Set()).add(text);
+		return text;
 	}
 
 	#knownArgumentCount(isFixedGlobal: boolean): number {

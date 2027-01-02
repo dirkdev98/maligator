@@ -40,6 +40,24 @@ describe("String concatenation with proven primitive operands", () => {
 					expect(runToStdout(binary, { env })).toBe(expected);
 		},
 	);
+	it.each(["mutable", "locked"] as const)(
+		"joins chained `concat` calls on a literal in written order with %s primordials",
+		(primordials) => {
+			const chains = "tests/local/concat-chains.js";
+			const expected = nodeReference(chains, () => nodeReferenceOutput([chains]));
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture: chains,
+				name: `concat-chains-${primordials}`,
+				config: resolveBuildConfig({ engine: { primordials } }),
+				mainFile: HOST_MAIN,
+				outDir,
+				nativeStackRoots: "precise",
+			});
+			for (const binary of [pair.compiled, pair.interpreted])
+				for (const env of [{}, STRESS_ENV])
+					expect(runToStdout(binary, { env })).toBe(expected);
+		},
+	);
 	it("reports which addition first exceeds the string length limit", () => {
 		const overflow = path.join(outDir, "primitive-string-overflow.js");
 		const source = [
