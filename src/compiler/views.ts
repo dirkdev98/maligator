@@ -1,4 +1,5 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
+import { STRING_BUILTINS } from "./builtins.ts";
 import {
 	ARRAY_VIEW,
 	callsMethod,
@@ -22,6 +23,7 @@ import { Type } from "./value-types.ts";
 
 const CONSTRUCT = runtime("construct");
 const CHAR_CODE_AT = runtime("stringCharCodeAtCall");
+const UNIT_BUILTIN = STRING_BUILTINS.get("charCodeAt")!;
 const READ_CONTEXT = runtime("readContext");
 
 const KINDS: Readonly<Record<string, number>> = {
@@ -274,6 +276,22 @@ export function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.Runtime && ir.a[index] === CHAR_CODE_AT;
 }
 
+/**
+ * Whether an operation calls the built-in `charCodeAt` with a place, which the program reached
+ * in another way than by a read from the string, such as with `charCodeAt.call(text, at)`.
+ */
+export function callsUnitBuiltin(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.BuiltinCall && ir.a[index] === UNIT_BUILTIN && ir.c[index] === 2
+	);
+}
+
+/** The place of the unit that a call of `charCodeAt` in either form is about, or -1. */
+export function unitPlace(ir: FamilyIr, index: number): number {
+	if (callsCharCodeAt(ir, index)) return ir.operands[ir.b[index]! + 2]!;
+	return callsUnitBuiltin(ir, index) ? ir.operands[ir.b[index]! + 1]! : -1;
+}
+
 /** The same as `callsMethod` for a call of `charCodeAt`, which has an operation of its own. */
 export function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
 	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
@@ -294,6 +312,11 @@ export function canLoadCharCodeAt(ir: FamilyIr, index: number): boolean {
 		ir.names[ir.b[read]!] === "charCodeAt" &&
 		callsForUnit(ir, index, read)
 	);
+}
+
+/** Whether a call gives a unit of a string wherever its receiver is one with that place. */
+export function givesUnit(ir: FamilyIr, index: number): boolean {
+	return canLoadCharCodeAt(ir, index) || callsUnitBuiltin(ir, index);
 }
 
 /**
@@ -447,7 +470,7 @@ export function mayReadPastEnd(ir: FamilyIr, index: number): boolean {
  */
 export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 	const op = ir.op[index];
-	if (op === Op.Runtime && canLoadCharCodeAt(ir, index)) return [0, 0xffff];
+	if (givesUnit(ir, index)) return [0, 0xffff];
 	if (
 		readsViewLength(ir, index) ||
 		op === Op.ViewLength ||

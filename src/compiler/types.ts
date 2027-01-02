@@ -51,6 +51,7 @@ import {
 	canLoadCharCodeAt,
 	expectedRange,
 	expectedStore,
+	givesUnit,
 	mayReadPastEnd,
 	readsKeptString,
 	storesBits,
@@ -971,7 +972,7 @@ export function inferInt32(
 		} else if (
 			isRead(op) ||
 			op === Op.ShiftRightUnsigned ||
-			(op === Op.Runtime && canLoadCharCodeAt(ir, index))
+			(mayGiveUnit(op) && givesUnit(ir, index))
 		) {
 			const integer = uint32Of(ir, analysis, index, op);
 			if (integer === Integer.none) continue;
@@ -1094,6 +1095,11 @@ function isRead(op: number): boolean {
 		op === Op.KeptRead ||
 		op === Op.FieldSlot
 	);
+}
+
+/** Whether `op` can be a call for a unit of a string, which `givesUnit` knows about. */
+function mayGiveUnit(op: number): boolean {
+	return op === Op.Runtime || op === Op.BuiltinCall;
 }
 
 /** Whether everything that reads `value` applies ToInt32 to it, and so only sees its bits. */
@@ -1446,7 +1452,7 @@ export function analyzeInt32(
 			}
 			return;
 		}
-		if (isRead(op) || (op === Op.Runtime && canLoadCharCodeAt(ir, index))) {
+		if (isRead(op) || (mayGiveUnit(op) && givesUnit(ir, index))) {
 			[exactMin, exactMax] = expectedRange(ir, index)!;
 			// The pass that picks the values only takes such a read when its bits do.
 			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
@@ -2634,7 +2640,7 @@ function resultCertain(ir: FamilyIr, call: number): boolean {
  */
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
-	if (op === Op.Runtime) return canLoadCharCodeAt(ir, index);
+	if (mayGiveUnit(op!)) return givesUnit(ir, index);
 	// An access that finds no element at its base leaves for the other version, whatever
 	// the element is expected to be.
 	if (
@@ -2664,7 +2670,8 @@ export function guessesResults(ir: FamilyIr): boolean {
 		lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
 		lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
 		lacksFamilyFlag(ir, FamilyFlag.namedReads) &&
-		lacksFamilyFlag(ir, FamilyFlag.methodCalls)
+		lacksFamilyFlag(ir, FamilyFlag.methodCalls) &&
+		lacksFamilyFlag(ir, FamilyFlag.builtinCalls)
 	)
 		return false;
 	for (let index = 0; index < ir.length; index++)

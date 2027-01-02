@@ -5,7 +5,7 @@ import { outermost } from "./loops.ts";
 import { landingBlocks } from "./protected-regions.ts";
 import { isInt32Operator, kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
-import { callsCharCodeAt } from "./views.ts";
+import { unitPlace } from "./views.ts";
 
 /** Where a value is taken for a Number: an operand of an operation, or what a jump passes on. */
 export interface Site {
@@ -40,7 +40,8 @@ const MAX_LINKS = 32;
  *
  * A counter is what a loop takes for the place of an element or of a unit of a string. Anything
  * else may well have a fraction. What isn't known to be a Number at all gets no guess: few
- * loops would gain by it, and every one of them would be emitted again.
+ * loops would gain by it, and every one of them would be emitted again. A `length` is the
+ * exception, which the loops that count down to the start begin with.
  */
 export function chooseCounters(
 	analysis: FamilyAnalysis,
@@ -106,7 +107,8 @@ function placeIn(ir: FamilyIr, index: number): number {
 		case Op.SetElementSloppy:
 			return ir.b[index]!;
 		case Op.Runtime:
-			return callsCharCodeAt(ir, index) ? ir.operands[ir.b[index]! + 2]! : -1;
+		case Op.BuiltinCall:
+			return unitPlace(ir, index);
 		default:
 			return -1;
 	}
@@ -152,10 +154,10 @@ function sourcesOf(
 			case Op.ViewLength:
 				return true;
 		}
-		if (isInt32Operator(op) || callsCharCodeAt(ir, value)) return true;
+		if (isInt32Operator(op) || unitPlace(ir, value) >= 0) return true;
 		const kinds = kindsIn(analysis, value, types[value]!, blockOf[at]!);
 		const isLength = op === Op.GetNamed && ir.names[ir.b[value]!] === "length";
-		if (kinds !== Type.number || isLength) return true;
+		if (kinds !== Type.number && !isLength) return true;
 		if (entry >= 0 && lands[ir.a[at]!] === 1) return false;
 		sites.push({ value, at, entry, block: blockOf[at]! });
 		return true;

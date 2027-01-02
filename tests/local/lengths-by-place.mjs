@@ -22,6 +22,12 @@ const reads = {
 			if (value.length === at + 1) return at;
 		return "more";
 	},
+	fromEnd(value) {
+		let turns = 0;
+		for (let at = value.length - 1; at >= 0; at--)
+			if (value[at] !== undefined || ++turns > 5) return at;
+		return turns;
+	},
 };
 function argumentsOf() {
 	return arguments;
@@ -43,6 +49,8 @@ const values = {
 	buffer: Buffer.from("four"),
 	field: { length: 7 },
 	textField: { length: "9" },
+	fraction: { length: 2.5 },
+	bigintField: { length: 4n },
 	getter: {
 		get length() {
 			return 11;

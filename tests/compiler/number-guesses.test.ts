@@ -128,6 +128,17 @@ test("a counter of elements that starts at any Number is taken for an integer", 
 	expect(guessed(counting("Number(given)", "call(rows[i])"))).toEqual([Op.ToNumber]);
 });
 
+test.each([
+	["an element", "call(rows[i])"],
+	["a unit", "call(rows.charCodeAt(i))"],
+	["a unit by the method itself", "call(String.prototype.charCodeAt.call(rows, i))"],
+])("a loop down from a length to read %s takes the length for an integer", (_, body) => {
+	const source = `export function use(rows, given, call) {
+		for (let i = rows.length - 1; i >= 0; i--) ${body}
+	}`;
+	expect(guessed(source)).toEqual([Op.GetNamed]);
+});
+
 const trying = (from: string, body: string) => `export function use(rows, given, call) {
 	let at = ${from}
 	while (call(at)) {

@@ -387,6 +387,7 @@ import {
 	looksElsewhere,
 	likelyView,
 	callsForUnit,
+	callsUnitBuiltin,
 	canLoadCharCodeAt,
 	dataViewMethod,
 	passedTo,
@@ -6362,9 +6363,14 @@ function encode<Relocation>(
 			callBuiltin(index);
 			resultBoxed(index, RET);
 		};
-		if (name === "charCodeAt" && ir.c[index] === 2) {
+		if (callsUnitBuiltin(ir, index)) {
 			const [text, key] = ir.operands.subarray(ir.b[index]);
-			emitCodeUnit(index, text!, key!, call);
+			const other = () => {
+				callBuiltin(index);
+				if (current.guesses) exitTo(generic, index, RET);
+				else resultBoxed(index, RET);
+			};
+			emitCodeUnit(index, text!, key!, other, current.guesses);
 			return;
 		}
 		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {

@@ -121,10 +121,26 @@ for (const receiver of receivers)
 			reader(),
 			(text, at) => codeAt.apply(text, [at]),
 			(text) => codeAt.call(text),
+			(text, at) => (codeAt.call(text, at) * 33) ^ 5,
 		])
 			try {
 				seen.push(`${read(receiver, at)} ${asked}`);
 			} catch (error) {
 				seen.push(error.constructor.name);
 			}
+/** Hashes the words of a text from its end, with the last turns past its start. */
+function hashesFromEnd(text, past) {
+	const found = [];
+	let hash = 5381;
+	for (let at = text.length - 1; at >= -past; at -= 1) {
+		const code = codeAt.call(text, at);
+		if (code === 32) {
+			found.push(hash >>> 0);
+			hash = 5381;
+		} else hash = (hash * 33) ^ code;
+	}
+	return [...found, hash >>> 0];
+}
+for (const text of [...texts, ["one", "two"], { length: 3 }, { length: 2.5 }])
+	seen.push(hashesFromEnd(text, 0), hashesFromEnd(text, 2));
 console.log(seen.map(String).join("\n"));

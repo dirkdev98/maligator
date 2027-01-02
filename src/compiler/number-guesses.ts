@@ -26,7 +26,7 @@ import { outermost } from "./loops.ts";
 import { landingBlocks } from "./protected-regions.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
-import { callsCharCodeAt, likelyView } from "./views.ts";
+import { likelyView, unitPlace } from "./views.ts";
 
 /**
  * Guesses which values are Numbers where a loop, or a function without one that does
@@ -508,7 +508,7 @@ function chooseSites(
 			const takesIndex =
 				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy) &&
 				ir.b[user] === step;
-			if (isComparison(op) || takesIndex || callsCharCodeAt(ir, user)) gain(user);
+			if (isComparison(op) || takesIndex || unitPlace(ir, user) >= 0) gain(user);
 		}
 	}
 	let left = Math.min(growth.operations, MAX_LOOP);
