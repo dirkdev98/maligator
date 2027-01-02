@@ -584,9 +584,18 @@ export function orrLsr(d: Register, n: Register, m: Register, amount: number): n
 	return (orrLsl(d, n, m, amount) | (1 << 22)) >>> 0;
 }
 
-/** ADD x<d>, x<n>, w<m>, UXTW. */
-export function addUxtw(d: Register, n: Register, m: Register): number {
-	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+/** ADD x<d>, x<n>, w<m>, UXTW #amount. */
+export function addUxtw(d: Register, n: Register, m: Register, amount = 0): number {
+	const shift = unsigned(amount, 3, "uxtw shift");
+	if (shift > 4) throw new RangeError("arm64: uxtw shift exceeds four");
+	return (
+		(0x8b204000 |
+			(register(m) << 16) |
+			(shift << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
 }
 
 /** CMP x<n>, x<m>, LSL #amount */

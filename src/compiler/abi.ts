@@ -858,6 +858,7 @@ export const TABLE_STORE_FLAGS = 0xff0000ff;
 export const TABLE_KEYS_OFFSET = 37;
 export const TABLE_NAMES = 1;
 export const TABLE_SYMBOLS = 4;
+export const TABLE_ORDINAL_INDICES = 32;
 /** The live count, row count and capacity, and storage of `MalTable`. */
 export const TABLE_SIZE_OFFSET = 8;
 export const TABLE_COUNT_OFFSET = 24;

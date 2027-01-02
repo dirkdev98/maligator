@@ -1412,6 +1412,7 @@ static void mal_poc_check_bitfields(void) {
     memset(&table, 0, sizeof table);
     table.string_keys = true;
     table.public_symbol_keys = true;
+    table.index_rows_at_ordinal = true;
     uint8_t table_keys;
     memcpy(&table_keys, (const byte *) &table + MAL_POC_TABLE_KEYS_OFFSET, sizeof table_keys);
     MalSymbol symbol;
@@ -1424,7 +1425,7 @@ static void mal_poc_check_bitfields(void) {
     }
     uint32_t symbol_flags;
     memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
-    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT || table_keys != (MAL_POC_TABLE_NAMES | MAL_POC_TABLE_SYMBOLS) ||
+    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT || table_keys != (MAL_POC_TABLE_NAMES | MAL_POC_TABLE_SYMBOLS | MAL_POC_TABLE_ORDINAL_INDICES) ||
         object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_BUILTIN_FLAGS | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |

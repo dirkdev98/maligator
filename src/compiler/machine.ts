@@ -374,8 +374,8 @@ export interface Machine<Relocation = unknown> {
 	loadDisplacement?(offset: number, tail: number): number;
 	/** `a + (b << shift)`. A shift above 3 clobbers TAG, which may be `a` unless `to` is too. */
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
-	/** `a` plus the low 32 bits of `b`, unsigned. Clobbers TAG. */
-	add64Index(to: General, a: General, b: General): void;
+	/** `a` plus the unsigned low 32 bits of `b`, shifted by up to four. Clobbers TAG. */
+	add64Index(to: General, a: General, b: General, shift?: number): void;
 	/** `a` plus or minus the low 32 bits of `b`, with their sign or without. Clobbers TAG. */
 	arithmeticExtended64(
 		op: "add" | "sub",

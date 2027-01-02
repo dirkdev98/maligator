@@ -699,14 +699,14 @@ export class X64Machine implements Machine<X64Relocation> {
 		}
 	}
 
-	add64Index(to: number, a: number, b: number): void {
+	add64Index(to: number, a: number, b: number, shift = 0): void {
 		if (this.#asm.isNarrow(b)) {
-			this.add64(to, a, b);
+			this.add64Shifted(to, a, b, shift);
 			return;
 		}
 		const reg = to === a ? TAG : to;
 		this.move32(reg, b);
-		this.add64(to, a, reg);
+		this.add64Shifted(to, a, reg, shift);
 	}
 
 	arithmeticExtended64(

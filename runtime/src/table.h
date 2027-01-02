@@ -67,6 +67,8 @@ struct MalTable {
     bool public_symbol_keys : 1;
     /** How often the names of the object moved from here to a shape. */
     u8 name_moves : 2;
+    /** Every live row is an index equal to its position. Dead rows can stay in place. */
+    bool index_rows_at_ordinal : 1;
     /** How many sites looked up a name of the object here, or `MAL_TABLE_KEEPS_NAMES`. */
     u8 named_reads;
     /**

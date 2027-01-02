@@ -3339,10 +3339,16 @@ function encode<Relocation>(
 		return landing;
 	};
 	const proofs: Array<number> = [];
-	if (hasFamilyFlag(ir, FamilyFlag.layouts))
-		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Layout && !isKeptLayout(ir.names[ir.b[index]!]!))
-				proofs.push(index);
+	// A layout predicts an ordinary receiver. Keyed helpers also handle borrowed calls.
+	let layoutReceiver = -1;
+	if (hasFamilyFlag(ir, FamilyFlag.layouts)) {
+		for (let index = 0; index < ir.length; index++) {
+			if (ir.op[index] !== Op.Layout) continue;
+			const receiver = ir.a[index]!;
+			if (ir.op[receiver] === Op.This) layoutReceiver = receiver;
+			if (!isKeptLayout(ir.names[ir.b[index]!]!)) proofs.push(index);
+		}
+	}
 	const looks: Array<number> = [];
 	if (ir.views !== undefined)
 		for (let index = 0; index < ir.length; index++)
@@ -10953,7 +10959,10 @@ function encode<Relocation>(
 		const object = found === undefined ? readBoxed(a, T1) : T1;
 		const miss = asm.label();
 		const done = asm.label();
-		const store = (key: ReturnType<typeof elementIndex> | { fixed: number }) => {
+		const store = (
+			key: ReturnType<typeof elementIndex> | { fixed: number },
+			rejoin = true,
+		) => {
 			boxedKey(key);
 			readInto(ARG3, c);
 			callHelper(strict ? HELPERS.setElement : HELPERS.setElementSloppy, (to) =>
@@ -10961,7 +10970,7 @@ function encode<Relocation>(
 			);
 			checkException();
 			if (leavesAfter(a)) exitTo(generic, index, RET);
-			else asm.jump(done);
+			else if (rejoin) asm.jump(done);
 		};
 		const expected =
 			current.guesses && !expectsByPlace(ir, a)
@@ -10975,6 +10984,10 @@ function encode<Relocation>(
 			storeElementOf(expected, c, at, miss, ELEMENTS);
 			asm.bind(done);
 			laterAt(miss, () => store(key));
+			return;
+		}
+		if (a === layoutReceiver && found === undefined) {
+			store({ reg: readBoxed(b, ARG2), boxed: true }, false);
 			return;
 		}
 		const key = elementIndex(b, miss, inBounds(index));
@@ -11372,6 +11385,12 @@ function encode<Relocation>(
 				speculatedResult(index);
 				asm.jump(done);
 			});
+			return;
+		}
+		if (a === layoutReceiver && found === undefined) {
+			getElement(index, a, { reg: readBoxed(b, ARG2), boxed: true });
+			if (leavesAfter(a)) exitTo(generic, index, RET);
+			else resultBoxed(index, RET);
 			return;
 		}
 		if (vector !== undefined) {

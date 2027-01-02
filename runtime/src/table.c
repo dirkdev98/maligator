@@ -350,6 +350,7 @@ MalTable *mal_table_new(void) {
     table->string_keys = false;
     table->public_symbol_keys = false;
     table->name_moves = 0;
+    table->index_rows_at_ordinal = true;
     table->named_reads = 0;
     table->as_made = false;
     table->index_keys = false;
@@ -419,6 +420,7 @@ MalTable *mal_table_try_copy_enumerable_data(const MalTable *source) {
         .string_keys = source->string_keys,
         .public_symbol_keys = source->public_symbol_keys,
         .index_keys = source->index_keys,
+        .index_rows_at_ordinal = source->index_rows_at_ordinal,
     };
     if (copy->entry_capacity != 0) {
         copy->entries = mal_heap_alloc_raw_profiled(heap,
@@ -555,8 +557,9 @@ static inline __attribute__((always_inline)) MalTableLookup mal_table_lookup_enc
         u32 index = (u32) encoded;
         if (index < table->entry_count) {
             const MalTableEntry *entry = &table->entries[index];
-            // Dense array deoptimization preserves index order; exact keys reject shifted entries.
-            if ((entry->key & MAL_TABLE_IDENTITY_MASK) == encoded) {
+            // Dense array deoptimization preserves index order; other tables need an exact key.
+            if (table->index_rows_at_ordinal ? mal_table_row_live(entry)
+                : (entry->key & MAL_TABLE_IDENTITY_MASK) == encoded) {
                 MAL_PERF_COUNT(table.lookup_hits);
                 return (MalTableLookup) {.present = true, .entry = mal_table_handle(index)};
             }
@@ -600,6 +603,7 @@ static void *mal_table_append_row(
     MalTable *table, MalKey key, u64 encoded, u64 hash, u32 index, u8 flags, MalValue value
 ) {
     u32 entry_index = table->entry_count++;
+    if (encoded != (MAL_TABLE_INDEX | entry_index)) table->index_rows_at_ordinal = false;
     MalTableEntry *entry = &table->entries[entry_index];
     entry->key = encoded | mal_table_hash_fingerprint(hash) | ((u64) flags << MAL_TABLE_FLAGS_SHIFT);
     if (key.kind == MAL_KEY_INDEX) {
@@ -835,6 +839,7 @@ static void mal_table_compact_for_size(MalTable *table, u32 reserve) {
     }
 
     table->entry_count = write_index;
+    table->index_rows_at_ordinal = write_index == 0;
     table->tombstone_count = 0;
     table->handle_epoch++;
     if (table->handle_epoch == 0) {

@@ -85,6 +85,7 @@ import {
 	TABLE_KEYS_OFFSET,
 	TABLE_KIND_SHIFT,
 	TABLE_NAMES,
+	TABLE_ORDINAL_INDICES,
 	TABLE_PLAIN_NUMBER,
 	TABLE_ROWS_OFFSET,
 	TABLE_ROW_SIZE,
@@ -223,19 +224,23 @@ function openNumberedRecord(
 	asm: Machine,
 	{ roles: { CELL, LOADED, ROW } }: SharedCodeTarget,
 ): void {
-	const embedded = asm.label();
-	const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
-	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+	const outside = asm.label();
+	const done = asm.label();
+	const external = Math.log2(OBJECT_EXTERNAL_STORAGE);
+	asm.load8(LOADED, CELL, OBJECT_FLAGS_OFFSET + (external >>> 3));
+	asm.branchBit(LOADED, external & 7, true, asm.near(outside));
 	asm.add64Immediate(ROW, CELL, OBJECT_STORAGE_OFFSET);
-	asm.branchBit(LOADED, external, false, asm.near(embedded));
-	asm.load64(ROW, ROW, 0);
-	asm.bind(embedded);
+	asm.jump(asm.near(done));
+	asm.bind(outside);
+	asm.load64(ROW, CELL, OBJECT_STORAGE_OFFSET);
+	asm.bind(done);
 }
 
 /**
  * ROW = the plain numbered row at `key` for the recorded object in CELL. Consecutive
- * keys can be found by their distance from the first row's key. If both directions
- * are outside the table, `outside` receives its row count in TAG.
+ * indices in their own order address a row directly. Other consecutive keys can be found
+ * by their distance from the first row. If neither locates a row, `outside` receives the
+ * row count in TAG and the base of the rows in ROW.
  */
 export function requireNumberedRow(
 	asm: Machine,
@@ -252,13 +257,16 @@ export function requireNumberedRow(
 	openNumberedRecord(asm, target);
 	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
 	asm.branchZero64(ROW, true, unknown);
-	if (stores) {
-		asm.load32(TAG, ROW, TABLE_FLAGS_OFFSET);
-		asm.branchTest32(TAG, TABLE_STORE_FLAGS, true, unknown);
-	}
+	asm.load32(LOADED, ROW, TABLE_FLAGS_OFFSET);
+	if (stores) asm.branchTest32(LOADED, TABLE_STORE_FLAGS, true, unknown);
 	asm.load32(TAG, ROW, TABLE_COUNT_OFFSET);
-	asm.branchZero32(TAG, true, unknown);
 	asm.load64(ROW, ROW, TABLE_ROWS_OFFSET);
+	const ordinal = asm.label();
+	const attributes = asm.label();
+	const ordinalBit =
+		8 * (TABLE_KEYS_OFFSET - TABLE_FLAGS_OFFSET) + Math.log2(TABLE_ORDINAL_INDICES);
+	asm.branchBit(LOADED, ordinalBit, true, asm.near(ordinal));
+	asm.branchZero32(TAG, true, unknown);
 	asm.load32(LOADED, ROW, 0);
 	asm.sub32(LOADED, key, LOADED);
 	const within = asm.label();
@@ -269,8 +277,13 @@ export function requireNumberedRow(
 	asm.add64Shifted(ROW, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
 	asm.load64(TAG, ROW, 0);
 	asm.branch32("ne", TAG, key, unknown);
-	asm.shiftRight64(TAG, TAG, TABLE_KIND_SHIFT);
-	asm.lowBits32(TAG, TAG, TABLE_ROW_STATE_BITS);
+	asm.jump(asm.near(attributes));
+	asm.bind(ordinal);
+	asm.branch32("hs", key, TAG, outside);
+	asm.add64Index(ROW, ROW, key, Math.log2(TABLE_ROW_SIZE));
+	asm.load64(TAG, ROW, 0);
+	asm.bind(attributes);
+	asm.bits64(TAG, TAG, TABLE_KIND_SHIFT, TABLE_ROW_STATE_BITS);
 	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
 }
 
@@ -402,12 +415,48 @@ function emitNumberedAppend(
 	asm.add64Shifted(T0, T0, LOADED, Math.log2(TABLE_ROW_SIZE));
 	asm.constant64(CELL, BigInt(TABLE_PLAIN_NUMBER) << BigInt(TABLE_KIND_SHIFT));
 	asm.add64Index(TAG, CELL, key);
-	// The slotless table needs no hash fingerprint until it grows an index.
+	// Extending the same sequence preserves ordinal addressing and needs no hash fingerprint.
 	asm.storePair64(TAG, value, T0, 0);
 	asm.add32Immediate(LOADED, LOADED, 1);
 	asm.store32(LOADED, ROW, TABLE_COUNT_OFFSET);
 	asm.store32(LOADED, ROW, TABLE_SIZE_OFFSET);
 	asm.returnFromShared();
+}
+
+/** Marking still needs the old edge when a primitive replaces a reference. */
+function requireUnbarrieredStore(
+	asm: Machine,
+	{ roles: { CELL, TAG, VM } }: SharedCodeTarget,
+	value: General,
+	miss: Label,
+): void {
+	const plain = asm.label();
+	asm.load8(TAG, VM, VM_MARKING_OFFSET);
+	asm.branchZero32(TAG, false, miss);
+	asm.branch64Constant("lo", value, Value.heapLow, TAG, asm.near(plain));
+	asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
+	asm.branchTest32(TAG, HEAP_OLD, false, asm.near(plain));
+	asm.load8(TAG, CELL, HEAP_DIRTY_OFFSET);
+	asm.branch32Immediate("ne", TAG, HEAP_REMEMBERED, miss);
+	asm.bind(plain);
+}
+
+/** A verified own numbered overwrite needs only the caller's scratch registers. */
+export function emitKeptNumberedStore(asm: Machine, target: SharedCodeTarget): void {
+	const { ARGS, CELL, LOADED, RET, ROW } = target.roles;
+	const [, , key, value] = ARGS;
+	const done = asm.label();
+	const miss = asm.near(done);
+	asm.takeClass(CELL, RET, OBJECT_CLASS, miss);
+	requireOrdinary(asm, target, miss);
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, false, miss);
+	asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, miss);
+	requireNumberedRow(asm, target, key, true, miss);
+	requireUnbarrieredStore(asm, target, value, miss);
+	asm.store64(value, ROW, TABLE_ROW_VALUE_OFFSET);
+	asm.returnFromShared();
+	asm.bind(done);
 }
 
 /**
@@ -422,26 +471,13 @@ export function emitElementStore(
 	object: General,
 ): void {
 	if (target.leavesReads === true) return;
-	const { ARGS, CELL, LOADED, ROW, SPARE, TAG, VM } = target.roles;
+	const { ARGS, CELL, LOADED, ROW, SPARE, TAG } = target.roles;
 	const [, , key, value] = ARGS;
 	const other = asm.label();
 	const miss = asm.near(other);
 	const unlisted = asm.label();
 	const added = asm.label();
 	const recorded = asm.label();
-	// The collector has to hear of what a store removes while it marks, and of the first
-	// reference since it last looked that an object gets which it took for old.
-	const requireNoBarrier = () => {
-		const plain = asm.label();
-		asm.load8(TAG, VM, VM_MARKING_OFFSET);
-		asm.branchZero32(TAG, false, miss);
-		asm.branch64Constant("lo", value, Value.heapLow, TAG, asm.near(plain));
-		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
-		asm.branchTest32(TAG, HEAP_OLD, false, asm.near(plain));
-		asm.load8(TAG, CELL, HEAP_DIRTY_OFFSET);
-		asm.branch32Immediate("ne", TAG, HEAP_REMEMBERED, miss);
-		asm.bind(plain);
-	};
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
 	openShape(asm, target, true, miss, asm.near(recorded));
 	const find = asm.label();
@@ -450,7 +486,7 @@ export function emitElementStore(
 	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unlisted));
 	asm.branch64At("ne", key, ROW, PROPERTY_ROW_KEY_OFFSET, SPARE, asm.near(unlisted));
 	asm.branchByteAt(ROW, PROPERTY_ROW_STORABLE_OFFSET, false, miss);
-	requireNoBarrier();
+	requireUnbarrieredStore(asm, target, value, miss);
 	asm.load32(ROW, ROW, PROPERTY_ROW_SLOT_OFFSET);
 	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 	asm.storeIndexed64(value, CELL, ROW, true);
@@ -476,7 +512,7 @@ export function emitElementStore(
 	asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, miss);
 	requireNumberedRow(asm, target, key, true, miss, asm.near(outside), asm.near(digit));
 	asm.bind(numbered);
-	requireNoBarrier();
+	requireUnbarrieredStore(asm, target, value, miss);
 	asm.store64(value, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
 	asm.bind(outside);

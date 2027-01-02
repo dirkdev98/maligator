@@ -862,8 +862,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(addLsl(to, a, b, shift));
 	}
 
-	add64Index(to: General, a: General, b: General): void {
-		this.emit(addUxtw(to, a, b));
+	add64Index(to: General, a: General, b: General, shift = 0): void {
+		this.emit(addUxtw(to, a, b, shift));
 	}
 
 	arithmeticExtended64(

@@ -288,6 +288,18 @@ for (let i = 0; i < 40; i++) {
 	expectValue(readAt(heir, i), i, "a number on an heir");
 }
 expectValue(Object.keys(numbered).slice(-2).join(), "39,base", "numbers come first");
+const reorderedNumbers = {};
+for (let index = 0; index < 64; index++) store(reorderedNumbers, index, index);
+for (let index = 0; index < 48; index++) delete reorderedNumbers[index];
+store(reorderedNumbers, 16, "reinserted");
+expectValue(
+	readAt(reorderedNumbers, 0),
+	undefined,
+	"adding a number leaves deleted ones absent",
+);
+store(reorderedNumbers, 3, "new");
+expectValue(readAt(reorderedNumbers, 3), "new", "a reinserted number gets its own value");
+expectValue(readAt(reorderedNumbers, 51), 51, "and leaves surviving numbers alone");
 base[100] = "inherited";
 expectValue(readAt(heir, 100), "inherited", "a number of the prototype");
 expectValue(readAt(heir, 101), undefined, "and one that it lacks");

@@ -33,6 +33,7 @@ import {
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import {
 	emitElementStore,
+	emitKeptNumberedStore,
 	emitInstanceTest,
 	emitPresence,
 } from "../compiler/shared-rows.ts";
@@ -788,6 +789,8 @@ function keptAssembly(): ReadonlyArray<string> {
 	}
 	const firsts: ReadonlyMap<string, string> = new Map([
 		[abi.HELPERS.getElement, "MAL_POC_KEPT_ELEMENT_READ"],
+		[abi.HELPERS.setElement, "MAL_POC_KEPT_NUMBERED_STORE"],
+		[abi.HELPERS.setElementSloppy, "MAL_POC_KEPT_NUMBERED_STORE"],
 	]);
 	const helpers = abi.KEPT_HELPERS.map(
 		(name) => `M(${name.slice(1)}, ${firsts.get(name) ?? '""'})`,
@@ -800,11 +803,20 @@ function keptAssembly(): ReadonlyArray<string> {
 			emitElementRead(asm, target, target.roles.RET, false);
 		}),
 	);
+	const numberedStore = perPack("MAL_POC_KEPT_NUMBERED_STORE", (write) =>
+		write((asm, target) => {
+			asm.beginShared();
+			asm.reserveWordScratch?.(false);
+			emitKeptNumberedStore(asm, target);
+		}),
+	);
 	result.push(
 		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
 		'#define MAL_POC_KEPT_ELEMENT_READ ""',
+		'#define MAL_POC_KEPT_NUMBERED_STORE ""',
 		"#else",
 		...elementRead,
+		...numberedStore,
 		"#endif",
 		`#define MAL_POC_KEPT_HELPERS(M) ${helpers.join(" ")}`,
 	);
