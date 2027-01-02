@@ -382,18 +382,12 @@ static usize mal_builtin_string_reverse_find_unit(
     return MAL_STRING_UNIT_NOT_FOUND;
 }
 
-static usize mal_builtin_string_segment_find_unit(
-    const MalStringSegment *segment, usize start, c16 unit
+static __attribute__((noinline)) usize mal_builtin_string_latin1_find_unit(
+    const u8 *units, usize start, usize length, u8 unit
 ) {
-    if (!segment->latin1) {
-        return mal_builtin_string_find_unit(segment->utf16_units, start, segment->length, unit);
-    }
-    if (unit > 0xff) return segment->length;
     // Split and search separators are usually a few units apart, where a libc memchr call
     // costs more than the scan; the first 32 units go eight at a time inline.
-    const u8 *units = segment->latin1_units;
-    usize length = segment->length;
-    u64 pattern = UINT64_C(0x0101010101010101) * (u8) unit;
+    u64 pattern = UINT64_C(0x0101010101010101) * unit;
     usize position = start;
     usize inline_end = length - start > 32 ? start + 32 : length;
     while (position + 8 <= inline_end) {
@@ -407,13 +401,31 @@ static usize mal_builtin_string_segment_find_unit(
         position += 8;
     }
     if (inline_end == length) {
+        if (length - position >= 4) {
+            u32 word;
+            memcpy(&word, units + position, sizeof(word));
+            u32 difference = word ^ (u32) pattern;
+            u32 found = (difference - UINT32_C(0x01010101)) & ~difference & UINT32_C(0x80808080);
+            if (found != 0) return position + ((usize) __builtin_ctz(found) >> 3);
+            position += 4;
+        }
         for (; position < length; position++) {
-            if (units[position] == (u8) unit) return position;
+            if (units[position] == unit) return position;
         }
         return length;
     }
-    const u8 *match = memchr(units + position, (u8) unit, length - position);
+    const u8 *match = memchr(units + position, unit, length - position);
     return match == nullptr ? length : (usize) (match - units);
+}
+
+static usize mal_builtin_string_segment_find_unit(
+    const MalStringSegment *segment, usize start, c16 unit
+) {
+    if (!segment->latin1) {
+        return mal_builtin_string_find_unit(segment->utf16_units, start, segment->length, unit);
+    }
+    return unit > 0xff ? segment->length : mal_builtin_string_latin1_find_unit(
+        segment->latin1_units, start, segment->length, (u8) unit);
 }
 
 static usize mal_builtin_string_segment_reverse_find_unit(
@@ -944,6 +956,10 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
         const u8 *units = mal_string_contiguous_latin1(string);
         const u8 *needle_units = mal_string_contiguous_latin1(search);
         if (units != nullptr && needle_units != nullptr) {
+            if (search_length == 1) {
+                usize match = mal_builtin_string_latin1_find_unit(units, from, length, needle_units[0]);
+                return match == length ? -1 : (i64) match;
+            }
             usize places = length - search_length + 1;
             // Past this many, scanning in larger blocks makes up for its setup.
             if (places - from <= 64)
