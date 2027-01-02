@@ -44,6 +44,11 @@ describe.each(["compiled", "interpreted"] as const)(
 			["reads a lexical export again after the cycle has completed", "getter-cycle"],
 			["calls a redefined forwarding getter on each read", "getter-redefine"],
 			["uses the replacement proxy only for subsequent requires", "getter-replace"],
+			["reads writes to the data field behind a forwarding getter", "forwarding-write"],
+			[
+				"runs a forwarding getter after deleting and redefining its source",
+				"forwarding-redefine",
+			],
 			[
 				"preserves the descriptor and rejects assignment to a getter without a setter",
 				"getter-readonly",

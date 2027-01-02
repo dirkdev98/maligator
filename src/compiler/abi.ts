@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 200;
+export const PACK_ABI_VERSION = 201;
 
 export const GetterRecipe = {
 	capture: 1,
@@ -988,7 +988,10 @@ export const CACHE_MODE_INHERITED_SETTER = 14;
  * is the next word. Without one the field has the getter itself.
  */
 export const ACCESSORS_GETTER_OFFSET = 8;
-export const ACCESSORS_CERTIFIED_OFFSET = 4;
+export const ACCESSORS_KIND_OFFSET = 4;
+export const ACCESSORS_SLOT_OFFSET = 5;
+export const ACCESSORS_SHAPE_WORD_OFFSET = 24;
+export const AccessorKind = { ordinary: 0, value: 1, slot: 2 } as const;
 /** What `CACHE_SLOT_OFFSET` has in a row that says no slot. */
 export const CACHE_NO_SLOT = 0xff;
 /**

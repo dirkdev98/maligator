@@ -3529,6 +3529,24 @@ static bool mal_poc_tells_changes(const MalObject *object) {
     }
 }
 
+/* An exact read that the site keeps must lose it on a forwarded source's writes too. */
+static bool mal_poc_fixed_accessor(MalObject *holder, MalKey key, MalValue value, MalValue *guard) {
+    const MalShape *shape = mal_object_shape(holder);
+    i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
+    if (index < 0) return false;
+    const MalShapeProp *property = &shape->props[index];
+    MalValue field = mal_object_field_load_shaped(holder, property->slot);
+    MalValue current;
+    if (!mal_object_accessor_value(field, &current) || current != value) return false;
+    const MalShapedAccessors *pair = (const MalShapedAccessors *) mal_value_to_heap(field);
+    if (pair->kind == MAL_ACCESSOR_SLOT) {
+        MalObject *source = mal_value_to_object(pair->accessors.setter);
+        if (mal_object_kept_slots(source) != 0) return false;
+        mal_object_watch_own_data(source, guard);
+    }
+    return true;
+}
+
 static MAL_RARELY_RUN void mal_poc_learn_fixed(
     MalValue object, MalValue value, MalPocSite *site, const void *entry
 ) {
@@ -3553,7 +3571,9 @@ static MAL_RARELY_RUN void mal_poc_learn_fixed(
         if (!mal_poc_tells_changes(holder)) return;
         const MalPropertyLookup found = mal_object_get_own(holder, key);
         if (!found.present) continue;
-        if ((found.desc.flags & MAL_PROPERTY_ACCESSOR) != 0 || found.desc.value != value) return;
+        if (found.desc.flags & MAL_PROPERTY_ACCESSOR) {
+            if (!mal_poc_fixed_accessor(holder, key, value, fixed)) return;
+        } else if (found.desc.value != value) return;
         break;
     }
     if (holder == nullptr && !mal_value_is_undefined(value)) return;
@@ -3570,8 +3590,8 @@ MalValue mal_poc_get_fixed_in_runtime(
     MalRootSpan root;
     mal_gc_root(&root, &object, 1);
     const MalValue value = mal_poc_get_in_runtime(vm, object, name, site);
-    mal_gc_unroot(&root);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_learn_fixed(object, value, site, entry);
+    mal_gc_unroot(&root);
     return value;
 }
 
@@ -7643,7 +7663,13 @@ static bool mal_poc_commonjs_replaced(MalVm *vm, i32 function, MalValue parent, 
 }
 #endif
 
-static bool mal_poc_cjs_descriptor_value(MalValue bridge, MalValue name, MalValue *out) {
+typedef struct MalPocCjsGetter {
+    MalValue value_or_source;
+    uptr shape_word;
+    u8 slot;
+} MalPocCjsGetter;
+
+static bool mal_poc_cjs_descriptor_value(MalValue bridge, MalValue name, MalPocCjsGetter *out) {
     if (!mal_value_is_function_object(bridge) || !mal_value_is_string(name)) return false;
     const MalFunctionObject *outer = mal_value_to_function_object(bridge);
     const MalPocGetterRecipe *forward = mal_poc_getter_recipe(outer);
@@ -7661,8 +7687,16 @@ static bool mal_poc_cjs_descriptor_value(MalValue bridge, MalValue name, MalValu
     i32 found = mal_shape_find(shape, mal_key_from_value(name), MAL_SHAPE_FIND_GET_OWN);
     if (found < 0) return false;
     const MalShapeProp *prop = &shape->props[found];
-    if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE | MAL_SHAPE_DEFERRED_DATA)) !=
-        MAL_PROPERTY_ACCESSOR) return false;
+    if (!(prop->attrs & MAL_PROPERTY_ACCESSOR)) {
+        if (holder->storage_kind != MAL_OBJECT_COMPACT) return false;
+        *out = (MalPocCjsGetter) {
+            .value_or_source = source,
+            .shape_word = holder->shape_word & ~MAL_OBJECT_OBSERVED,
+            .slot = (u8) prop->slot,
+        };
+        return true;
+    }
+    if (prop->attrs & (MAL_PROPERTY_CONFIGURABLE | MAL_SHAPE_DEFERRED_DATA)) return false;
     MalValue getter = mal_object_shaped_accessors(holder, prop->slot).getter;
     if (!mal_value_is_function_object(getter)) return false;
     const MalFunctionObject *leaf = mal_value_to_function_object(getter);
@@ -7670,8 +7704,9 @@ static bool mal_poc_cjs_descriptor_value(MalValue bridge, MalValue name, MalValu
     env = leaf->creation_env;
     if (capture == nullptr || capture->kind != MAL_POC_GETTER_CAPTURE ||
         env == nullptr || capture->capture >= env->slot_count) return false;
-    *out = mal_env_slot_load(env, capture->capture);
-    return *out != 0 && *out != MAL_VALUE_EMPTY;
+    MalValue value = mal_env_slot_load(env, capture->capture);
+    *out = (MalPocCjsGetter) {.value_or_source = value};
+    return value != 0 && value != MAL_VALUE_EMPTY;
 }
 
 /* Once the module returns, its non-configurable forwarding getters can retain
@@ -7687,13 +7722,16 @@ static MAL_RARELY_RUN void mal_poc_certify_cjs_getters(MalVm *vm, MalValue resul
         if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE | MAL_SHAPE_DEFERRED_DATA)) !=
             MAL_PROPERTY_ACCESSOR) continue;
         MalValue getter = mal_object_field_load_shaped(object, prop->slot);
-        MalValue value;
+        MalPocCjsGetter access;
         // The raw slot must be a getter without a setter.
-        if (!mal_poc_cjs_descriptor_value(getter, prop->key, &value)) continue;
-        MalValue roots[] = {result, getter, value};
+        if (!mal_poc_cjs_descriptor_value(getter, prop->key, &access)) continue;
+        MalValue roots[] = {result, getter, access.value_or_source};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
-        MalValue certified = mal_object_new_certified_accessor(&vm->heap, getter, value);
+        MalValue certified = access.shape_word == 0
+            ? mal_object_new_certified_accessor(&vm->heap, getter, access.value_or_source)
+            : mal_object_new_forwarding_accessor(&vm->heap,
+                getter, access.value_or_source, access.shape_word, access.slot);
         mal_object_field_store(object, prop->slot, certified);
         mal_gc_unroot(&root);
     }

@@ -107,6 +107,31 @@ async function main() {
 			log(call(4), call(4), reads);
 			break;
 		}
+		case "forwarding-write": {
+			const source = require("./forwarding-source.cjs");
+			const forwarded = require("./forwarding-reader.cjs");
+			const amount = () => forwarded.amount;
+			const measure = () => forwarded.measure(2);
+			log(amount(), amount(), measure(), measure());
+			source.amount = 11;
+			source.measure = function (delta) {
+				return this.amount * delta;
+			};
+			log(amount(), amount(), measure(), measure());
+			break;
+		}
+		case "forwarding-redefine": {
+			const source = require("./forwarding-source.cjs");
+			const forwarded = require("./forwarding-reader.cjs");
+			const amount = () => forwarded.amount;
+			log(amount(), amount());
+			delete source.amount;
+			log(amount());
+			let reads = 0;
+			Object.defineProperty(source, "amount", { get: () => ++reads });
+			log(amount(), amount(), reads);
+			break;
+		}
 		case "getter-readonly": {
 			const kit = require("./getter-bridge.cjs");
 			const { call } = require("./getter-reader.cjs");

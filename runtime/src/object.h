@@ -289,22 +289,44 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
     return mal_object_field_load_shaped(object, ordinal);
 }
 
+typedef enum MalAccessorKind : u8 {
+    MAL_ACCESSOR_ORDINARY,
+    MAL_ACCESSOR_VALUE,
+    MAL_ACCESSOR_SLOT,
+} MalAccessorKind;
+
 typedef struct MalShapedAccessors {
     MalHeapHeader header;
-    // A verified immutable getter has no setter and keeps its result in that word.
-    bool certified;
+    MalAccessorKind kind;
+    u8 slot;
+    // A verified getter has no setter and keeps its result or the source in that word.
     MalPropertyAccessors accessors;
 } MalShapedAccessors;
 
+typedef struct MalForwardingAccessor {
+    MalShapedAccessors pair;
+    // The heap's transition tree owns shapes until isolate teardown.
+    uptr shape_word;
+} MalForwardingAccessor;
+
 MalValue mal_object_new_accessor_pair(MalHeap *heap, MalValue getter, MalValue setter);
 MalValue mal_object_new_certified_accessor(MalHeap *heap, MalValue getter, MalValue value);
+MalValue mal_object_new_forwarding_accessor(MalHeap *heap,
+    MalValue getter, MalValue source, uptr shape_word, u8 slot);
 
 static inline bool mal_object_accessor_value(MalValue field, MalValue *value) {
     if (!mal_value_is_heap_type(field, MAL_HEAP_PROPERTY_ACCESSORS)) return false;
     const MalShapedAccessors *pair = (const MalShapedAccessors *) mal_value_to_heap(field);
-    if (!pair->certified) return false;
-    *value = pair->accessors.setter;
-    return true;
+    if (pair->kind == MAL_ACCESSOR_VALUE) {
+        *value = pair->accessors.setter;
+        return true;
+    }
+    if (pair->kind != MAL_ACCESSOR_SLOT) return false;
+    const MalObject *source = mal_value_to_object(pair->accessors.setter);
+    if ((source->shape_word & ~MAL_OBJECT_OBSERVED) !=
+        ((const MalForwardingAccessor *) pair)->shape_word) return false;
+    *value = mal_object_field_load_shaped(source, pair->slot);
+    return *value != MAL_VALUE_LAZY_ARRAY;
 }
 
 static inline MalPropertyAccessors mal_object_shaped_accessors(const MalObject *object, u32 slot) {
@@ -313,7 +335,7 @@ static inline MalPropertyAccessors mal_object_shaped_accessors(const MalObject *
         const MalShapedAccessors *pair = (const MalShapedAccessors *) mal_value_to_heap(field);
         return (MalPropertyAccessors) {
             .getter = pair->accessors.getter,
-            .setter = pair->certified ? MAL_VALUE_UNDEFINED : pair->accessors.setter,
+            .setter = pair->kind == MAL_ACCESSOR_ORDINARY ? pair->accessors.setter : MAL_VALUE_UNDEFINED,
         };
     }
     // EMPTY is the native constructor placeholder, whose descriptor tells

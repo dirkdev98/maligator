@@ -1,6 +1,9 @@
 import {
-	ACCESSORS_CERTIFIED_OFFSET,
 	ACCESSORS_GETTER_OFFSET,
+	ACCESSORS_KIND_OFFSET,
+	ACCESSORS_SHAPE_WORD_OFFSET,
+	ACCESSORS_SLOT_OFFSET,
+	AccessorKind,
 	ADDITION_CHILD_OFFSET,
 	ADDITION_EPOCH_OFFSET,
 	ADDITION_KEY_OFFSET,
@@ -768,7 +771,7 @@ export function emitElementRead(
  */
 function requireAccessorCallee(
 	asm: Machine,
-	{ roles: { CALLEE, RET, TAG }, realms }: SharedCodeTarget,
+	{ roles: { CALLEE, LOADED, RET, SPARE, T0, TAG }, realms }: SharedCodeTarget,
 	cell: General,
 	reads: boolean,
 	known: Label,
@@ -784,11 +787,33 @@ function requireAccessorCallee(
 		(realms ? RealmHeapType : HeapType).accessors,
 		unknown,
 	);
-	asm.load8(TAG, cell, ACCESSORS_CERTIFIED_OFFSET);
+	asm.load8(TAG, cell, ACCESSORS_KIND_OFFSET);
 	if (reads) {
 		const ordinary = asm.label();
+		const live = asm.label();
 		asm.branchZero32(TAG, true, asm.near(ordinary));
+		asm.branch32Immediate("eq", TAG, AccessorKind.slot, asm.near(live));
 		asm.load64(RET, cell, ACCESSORS_GETTER_OFFSET + KEY_SIZE);
+		asm.returnFromShared();
+
+		asm.bind(live);
+		asm.load64(LOADED, cell, ACCESSORS_GETTER_OFFSET + KEY_SIZE);
+		asm.payload(LOADED, LOADED);
+		asm.load64(TAG, LOADED, OBJECT_SHAPE_OFFSET);
+		asm.and64Constant(T0, TAG, ~(1n << BigInt(OBJECT_OBSERVED_BIT)));
+		asm.branch64At(
+			"ne",
+			T0,
+			cell,
+			ACCESSORS_SHAPE_WORD_OFFSET,
+			SPARE,
+			asm.near(ordinary),
+		);
+		asm.load8(TAG, cell, ACCESSORS_SLOT_OFFSET);
+		asm.add64Immediate(TAG, TAG, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.loadIndexed64(LOADED, LOADED, TAG, true);
+		asm.branch64Constant("eq", LOADED, Value.lazyArray, TAG, asm.near(ordinary));
+		asm.move64(RET, LOADED);
 		asm.returnFromShared();
 		asm.bind(ordinary);
 	} else asm.branchZero32(TAG, false, unknown);
