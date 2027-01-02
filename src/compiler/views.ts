@@ -519,6 +519,7 @@ export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 		op === Op.FieldSlot
 	)
 		return LENGTHS;
+	if (readsTextLength(ir, index)) return LENGTHS;
 	if (op === Op.KeptRead) {
 		const found = ir.op[ir.c[index]!];
 		return found === Op.Int32Of
@@ -530,6 +531,17 @@ export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 	const kind = expectedElement(ir, index);
 	if (kind < 0) return undefined;
 	return mayReadPastEnd(ir, index) ? REALS : (RANGES[kind] ?? REALS);
+}
+
+/** Whether an operation reads the length of what a guess took for a string. */
+function readsTextLength(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.GetNamed &&
+		// A negative hint is the constant that it gives instead.
+		ir.c[index]! >= 0 &&
+		ir.op[ir.a[index]!] === Op.GuessString &&
+		ir.names[ir.b[index]!] === "length"
+	);
 }
 
 /**

@@ -73,6 +73,7 @@ for (const [bytes, ops] of [
 			Op.Exception,
 			Op.ViewBase,
 			Op.GuessNumber,
+			Op.GuessString,
 			Op.SiteShape,
 			Op.FieldSlot,
 			Op.MethodRead,

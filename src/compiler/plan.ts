@@ -123,6 +123,7 @@ import type {
 	SplitResult,
 	SplitResults,
 } from "./records.ts";
+import { guessRepeatedAsks } from "./repeated-asks.ts";
 import { shareViews } from "./shared-views.ts";
 import { namedFieldsOf } from "./sites.ts";
 import {
@@ -555,7 +556,7 @@ function planPreparedFamily(
 		source.initializerBodies,
 	);
 	if (prepared !== undefined) ir = prepared.ir;
-	if (!keepLoops) ir = takeEntryValues(ir);
+	if (!keepLoops) ir = guessRepeatedAsks(takeEntryValues(ir));
 	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");

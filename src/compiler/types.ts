@@ -982,7 +982,9 @@ export function inferInt32(
 		} else if (op === Op.GuessNumber) {
 			const guessed = ir.b[index]!;
 			const usesBits =
-				guessed !== GuessedNumber.int32 && guessUsesBits(ir, analysis, index);
+				guessed !== GuessedNumber.int32 &&
+				guessed !== GuessedNumber.index &&
+				guessUsesBits(ir, analysis, index);
 			if (guessed === GuessedNumber.double && !usesBits) continue;
 			int32 ??= alloc.uint8(ir.length);
 			int32[index] =
@@ -2664,7 +2666,8 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.PresentRead ||
 		op === Op.AccessorCall ||
 		op === Op.Fields ||
-		op === Op.GuessNumber
+		op === Op.GuessNumber ||
+		op === Op.GuessString
 	)
 		return !mayReadPastEnd(ir, index);
 	// The length of what an `IsView` held for is a Number in every version, and so is the
@@ -2707,6 +2710,7 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 		case Op.Neg:
 		case Op.BitNot:
 		case Op.GuessNumber:
+		case Op.GuessString:
 			return true;
 		case Op.ToNumber:
 			return keepsBigInt(ir, index);
@@ -2812,6 +2816,8 @@ export function typeOf(
 			return speculate ? NUMBER : ANY;
 		case Op.GuessNumber:
 			return speculate ? NUMBER : kindsWhere(places, types, a, index);
+		case Op.GuessString:
+			return speculate ? Type.string : kindsWhere(places, types, a, index);
 		case Op.BuiltinCall:
 			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.ViewRead:

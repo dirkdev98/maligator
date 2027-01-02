@@ -65,6 +65,7 @@ const OPERATIONS = (() => {
 		Op.TypeofIs,
 		Op.Int32Of,
 		Op.GuessNumber,
+		Op.GuessString,
 		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
 		Op.OnlyUnit,
@@ -224,6 +225,7 @@ const OPERATIONS = (() => {
 				Op.KeptRead,
 				Op.MethodRead,
 				Op.GuessNumber,
+				Op.GuessString,
 				Op.ProvenRead,
 			],
 		],

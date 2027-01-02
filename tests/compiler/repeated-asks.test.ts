@@ -1,0 +1,48 @@
+import { expect, test } from "vitest";
+import { GuessedNumber, Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { planUse } from "./program.ts";
+
+/** What `use` guesses about a value, in order: that it is a string or an int32. */
+function guessed(body: string): ReadonlyArray<string> {
+	const { ir } = planUse({
+		"main.js": `export function use(text, at, call) { ${body} }`,
+	});
+	return [...ir.op].flatMap((op, index) =>
+		op === Op.GuessString
+			? [`${ownerOf(ir, index)} is a string`]
+			: op === Op.GuessNumber && ir.b[index] === GuessedNumber.index
+				? [`${ownerOf(ir, index)} is an int32`]
+				: [],
+	);
+}
+
+const ownerOf = (ir: FamilyIr, guess: number) =>
+	["text", "at", "call"][ir.a[ir.a[guess]!]!]!;
+
+test("a reader of a text asks once whether it has a string and an int32", () => {
+	expect(
+		guessed(`
+			if (at >= text.length) return -1
+			const unit = text.charCodeAt(at)
+			return unit === 13 && text.charCodeAt(at + 1) === 10 ? at + 2 : at + 1`),
+	).toEqual(["text is a string", "at is an int32"]);
+});
+
+test.each<readonly [string, body: string]>([
+	["asks no more than twice", "return at < text.length ? at + 1 : 0"],
+	[
+		"found what the value is",
+		'if (typeof text === "string") return text.charCodeAt(0) + text.length + text.trim().length',
+	],
+	[
+		"does nothing that only a string or an int32 is for",
+		"return at < call && at > text ? text[at] : call[at]",
+	],
+	[
+		"does much else between the asks",
+		`const long = at >= text.length; ${"call(call.a, call.b); ".repeat(20)} return long || at + 1`,
+	],
+])("a function that %s guesses nothing", (_, body) => {
+	expect(guessed(body)).toEqual([]);
+});

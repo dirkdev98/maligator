@@ -568,6 +568,11 @@ export const Op = {
 	 * comparing the value with a string of one unit.
 	 */
 	OnlyUnit: 125,
+	/**
+	 * a: operand, which most likely is a string. Code that guesses leaves for the version without
+	 * guesses when it isn't one. That version has the operand as it is.
+	 */
+	GuessString: 126,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -598,6 +603,8 @@ export const GuessedNumber = {
 	int32: 0,
 	uint32: 1,
 	double: 2,
+	/** An int32 that counts or is a place. Any other value is a wrong guess. */
+	index: 3,
 } as const;
 
 /** What an `IsCallee` asks. */
@@ -711,7 +718,7 @@ export const Receiver = {
 } as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.OnlyUnit;
+export const LAST_OP = Op.GuessString;
 
 export const Suspension = {
 	await: 0,
@@ -1216,6 +1223,7 @@ export const TRAITS = (() => {
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,
+		Op.GuessString,
 		Op.SiteShape,
 		Op.FieldSlot,
 		Op.Fields,
@@ -1644,6 +1652,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,
+		Op.GuessString,
 		Op.ClosureRead,
 		Op.SiteGetter,
 		Op.SiteTurn,
@@ -2732,7 +2741,14 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.methodCalls, [Op.CallMethod, Op.AccessorCall]],
 		[
 			FamilyFlag.guards,
-			[Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee, Op.GuessNumber, Op.Fields],
+			[
+				Op.GuardedCallValue,
+				Op.GuardedCallMethod,
+				Op.IsCallee,
+				Op.GuessNumber,
+				Op.GuessString,
+				Op.Fields,
+			],
 		],
 		[FamilyFlag.mathCalls, [Op.MathCall]],
 		[FamilyFlag.builtinCalls, [Op.BuiltinCall]],

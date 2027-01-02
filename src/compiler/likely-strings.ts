@@ -3,7 +3,7 @@ import type { FamilyIr } from "./ir.ts";
 import { placeOf } from "./views.ts";
 
 /** The methods that strings have and no other built-in does. */
-const STRING_METHODS: ReadonlySet<string> = new Set([
+export const STRING_METHODS: ReadonlySet<string> = new Set([
 	"charAt",
 	"charCodeAt",
 	"codePointAt",

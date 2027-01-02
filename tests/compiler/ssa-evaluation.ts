@@ -1050,6 +1050,7 @@ class Evaluation {
 						return this.#inScope(`${owner}.${name}`)(...list());
 					}
 					case Op.GuessNumber:
+					case Op.GuessString:
 						return results[a];
 					case Op.ToNumber:
 						// Unlike the operator, a call of `Number` converts a BigInt.

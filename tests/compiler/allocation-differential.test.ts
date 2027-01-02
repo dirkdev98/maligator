@@ -876,6 +876,62 @@ for (const [name, hash] of Object.entries(hashes))
 		);
 	});
 
+	test("the reader of a text agrees whose text or place turns out to be something else", async () => {
+		await agreeWithNode(
+			`
+const seen = []
+class Reader {
+	constructor(text, at) { this.text = text; this.at = at; this.before = undefined; this.column = 0 }
+	next() {
+		const { text, at } = this
+		this.before = at
+		this.at = at + 1
+		if (at >= text.length) return -1
+		const unit = text.charCodeAt(at)
+		this.column++
+		if (unit < 0xd800) return unit
+		const low = text.charCodeAt(at + 1)
+		this.at = at + 2
+		return (unit - 0xd800) * 1024 + low - 0xdc00 + 0x10000
+	}
+}
+const guarded = (text, at) => {
+	try {
+		return at < text.length ? text.charCodeAt(at) * text.charCodeAt(at + 1) : at + 2
+	} catch (error) {
+		const { name } = error
+		return name.length + name.charCodeAt(0) + name.trim() + (at > 1 ? at - 1 : 0)
+	}
+}
+const search = (text, at, unit) => {
+	while (at < text.length && text.charCodeAt(at) !== unit) at = at + 1
+	return at + 1
+}
+const shown = (value) => Object.is(value, -0) ? "-0" : typeof value === "object" ? "object" : typeof value + " " + String(value)
+const asks = (name, value) => ({ [Symbol.toPrimitive](hint) { seen.push(name + " " + hint); return value } })
+const other = {
+	get length() { seen.push("length"); return 3 },
+	charCodeAt(at) { seen.push("unit " + shown(at)); return asks("unit", 70) },
+}
+const n = process.argv.length
+const texts = ["ab\u{1f600}c", "\u{1f600}", "", other, { length: 9, charCodeAt: () => 65.5 }, Object("wrapped"), [1, 2], null, undefined, n]
+const places = [0, n, 2, -1, 0.5, -0, NaN, 2147483647, 4294967296.5, "1", "x", 1n, undefined, null, asks("place", 1), Symbol.iterator]
+for (const text of texts)
+	for (const place of places) {
+		for (const read of [guarded, (text, at) => search(text, at, 98)]) {
+			try { seen.push(shown(read(text, place))) } catch (error) { seen.push(error.constructor.name) }
+		}
+		const reader = new Reader(text, place)
+		for (let turn = 0; turn < 3; turn++) {
+			try { seen.push(shown(reader.next())) } catch (error) { seen.push(error.constructor.name) }
+			seen.push(shown(reader.before), shown(reader.at), reader.column)
+		}
+		console.log(seen.splice(0).join())
+	}
+`,
+		);
+	});
+
 	describe("array mutation and Math calls", () => {
 		test("push leaves a hole absent", async () => {
 			await agreeWithNode(

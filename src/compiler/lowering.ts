@@ -1582,6 +1582,7 @@ for (const op of [
 	Op.TypeofIs,
 	Op.Int32Of,
 	Op.GuessNumber,
+	Op.GuessString,
 	Op.IsCallee,
 	Op.IsBuiltin,
 	Op.Not,
@@ -1679,6 +1680,7 @@ function regionalRegisters(
 			return 0;
 		}
 		case Op.GuessNumber:
+		case Op.GuessString:
 			return 1 << RET;
 		case Op.ViewBase:
 		case Op.ViewLength:
@@ -1755,6 +1757,8 @@ interface Versions {
 	readonly generic: Plan | undefined;
 	/** The steps of counters that are an int32 in both, and leave for the version without guesses. */
 	readonly overflows: Uint8Array;
+	/** What `sumsOfIndexes` finds. */
+	readonly fromIndex?: Uint8Array;
 	readonly live: Liveness;
 	/** The register that has the address of the function's site state, if one does. */
 	readonly stateHome: number | undefined;
@@ -1764,6 +1768,34 @@ interface Versions {
 	readonly savedDouble: ReadonlyArray<number>;
 	readonly regional?: ReadonlyArray<Plan | undefined>;
 	readonly regionalSlots?: Uint8Array;
+}
+
+/**
+ * Per value: 1 for an index that `GuessedNumber.index` guesses about and the integers that are
+ * computed from one. An int32 is all that those are expected to be, so they have no use for a
+ * version with doubles: what leaves goes on without guesses. Undefined without such an index.
+ */
+function sumsOfIndexes(
+	ir: FamilyIr,
+	{ phis }: FamilyAnalysis,
+	integers: Uint8Array,
+	alloc: Allocator,
+): Uint8Array | undefined {
+	let found: Uint8Array | undefined;
+	for (let value = 0; value < ir.length; value++) {
+		const op = ir.op[value]!;
+		if (op === Op.GuessNumber) {
+			if (ir.b[value] === GuessedNumber.index)
+				(found ??= alloc.uint8(ir.length))[value] = 1;
+			continue;
+		}
+		if (found === undefined || integers[value] === Integer.none) continue;
+		if (op === Op.Phi) {
+			for (let entry = phis.phiStart[value]!; entry < phis.phiStart[value + 1]!; entry++)
+				found[value]! |= found[phis.phiValues[entry]!]!;
+		} else if (isBinary(op)) found[value] = found[ir.a[value]!]! | found[ir.b[value]!]!;
+	}
+	return found;
 }
 
 function planVersions(
@@ -1814,7 +1846,10 @@ function planVersions(
 				}
 			}
 		}
-		const usesBits = op === Op.GuessNumber && guessUsesBits(ir, analysis, value);
+		const usesBits =
+			op === Op.GuessNumber &&
+			ir.b[value] !== GuessedNumber.index &&
+			guessUsesBits(ir, analysis, value);
 		if (usesBits) {
 			bitGuesses ??= alloc.uint8(count);
 			bitGuesses[value] = 1;
@@ -1841,6 +1876,7 @@ function planVersions(
 	}
 	const none = alloc.uint8(count);
 	let overflows = none;
+	const fromIndex = sumsOfIndexes(ir, analysis, integers, alloc);
 	// Only an integer operation with a hazard exits; without one, no doubles version.
 	const exitsToDoubles = () =>
 		hazards.some(
@@ -1848,7 +1884,8 @@ function planVersions(
 				hazard !== 0 &&
 				overflows[value] === 0 &&
 				integers[value] !== Integer.none &&
-				body.located[value] !== RegClass.none,
+				body.located[value] !== RegClass.none &&
+				fromIndex?.[value] !== 1,
 		);
 	let speculates = exitsToDoubles();
 	const certain =
@@ -2159,6 +2196,7 @@ function planVersions(
 		doubles,
 		generic,
 		overflows,
+		...(fromIndex === undefined ? {} : { fromIndex }),
 		live,
 		stateHome,
 		findsState: stateHome === undefined && stateUses === 0,
@@ -2486,7 +2524,7 @@ function planFunction(
 		optional,
 		scratch,
 	);
-	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
+	const { bitGuesses, first, doubles, generic, overflows, fromIndex, live } = versions;
 
 	// Frame, from its lowest address up: the stack arguments of compiled calls, local text buffers,
 	// the vector of arguments a call or helper reads from memory, the saved entry registers, two words a
@@ -2731,6 +2769,7 @@ function planFunction(
 		doubles,
 		generic,
 		overflows,
+		fromIndex,
 		live,
 		sites,
 		once,
@@ -2861,6 +2900,7 @@ function encode<Relocation>(
 		doubles,
 		generic,
 		overflows,
+		fromIndex,
 		live,
 		sites,
 		once,
@@ -4439,7 +4479,7 @@ function encode<Relocation>(
 		const label = asm.label();
 		laterAt(label, () => {
 			result();
-			exitTo(overflows[index] === 0 ? doubles : generic, index, RET);
+			exitFromInt32(index, RET);
 		});
 		return label;
 	};
@@ -5792,6 +5832,24 @@ function encode<Relocation>(
 			});
 		}
 	};
+	const emitGuessString = (index: number) => {
+		const a = ir.a[index]!;
+		if (!current.guesses) {
+			move(placeIn(current, a), placeIn(current, index));
+			return;
+		}
+		if (locationOf(index) === NO_LOCATION) return;
+		const from = readBoxed(a, T0);
+		if (boxedKindsHere(a) !== Type.string) {
+			const other = asm.label();
+			asm.branchClass(from, STRING_CLASS, false, other);
+			laterAt(other, () => {
+				asm.move64(RET, from);
+				exitTo(generic, index, RET);
+			});
+		}
+		commitGeneral(index, from);
+	};
 	/** Checks the boxed operand of the `GuessNumber` at `index`, and leaves when it is no such Number. */
 	const checkGuess = (index: number) => {
 		const a = ir.a[index]!;
@@ -5819,7 +5877,7 @@ function encode<Relocation>(
 				commitGeneral(index, T2);
 				asm.jump(done);
 				asm.bind(noUint32);
-				exitTo(doubles, index, RET);
+				exitFromInt32(index, RET);
 				asm.bind(noNumber);
 				exitTo(generic, index, RET);
 			});
@@ -5853,6 +5911,13 @@ function encode<Relocation>(
 		}
 		requireInt32Word(a, from, other);
 		commitGeneral(index, from);
+		if (ir.b[index] === GuessedNumber.index) {
+			laterAt(other, () => {
+				asm.move64(RET, from);
+				exitTo(generic, index, RET);
+			});
+			return;
+		}
 		asm.bind(done);
 		laterAt(other, () => {
 			const noNumber = asm.label();
@@ -5877,7 +5942,7 @@ function encode<Relocation>(
 			commitGeneral(index, T2);
 			asm.jump(done);
 			asm.bind(noInt32);
-			exitTo(doubles, index, RET);
+			exitFromInt32(index, RET);
 			asm.bind(noNumber);
 			exitTo(generic, index, RET);
 		});
@@ -6255,7 +6320,7 @@ function encode<Relocation>(
 				asm.move32(dest, RET);
 				asm.jump(back);
 				asm.bind(notInt32);
-				exitTo(doubles, index, RET);
+				exitFromInt32(index, RET);
 				return;
 			}
 			// The types rule out a BigInt and the bounds a uint32 above the int32 range that
@@ -7138,6 +7203,15 @@ function encode<Relocation>(
 		}
 		parallelMove(pending);
 		asm.jump(label);
+	};
+
+	/**
+	 * Leaves after an operation that was to give an int32 and gave another Number: for the
+	 * doubles version, unless that counts on an int32 there as well or wasn't made for it.
+	 */
+	const exitFromInt32 = (index: number, result: General) => {
+		const takesDoubles = overflows[index] === 0 && fromIndex?.[index] !== 1;
+		exitTo(takesDoubles ? doubles : generic, index, result);
 	};
 
 	/**
@@ -10370,7 +10444,7 @@ function encode<Relocation>(
 					asm.jump(landing);
 					asm.bind(fraction);
 					asm.box(RET, D0);
-					exitTo(doubles, guess, RET);
+					exitFromInt32(guess, RET);
 				});
 		};
 		if (form === INT32) {
@@ -12118,6 +12192,9 @@ function encode<Relocation>(
 				return;
 			case Op.GuessNumber:
 				emitGuessNumber(index);
+				return;
+			case Op.GuessString:
+				emitGuessString(index);
 				return;
 			case Op.Neg:
 				emitNegate(index);
