@@ -319,6 +319,42 @@ static inline MalString *mal_vm_memoized_atom(const MalVm *vm, const MalString *
         ? vm->key_atom_cache[slot].atom : nullptr;
 }
 
+/** The text of a short name, as a row of `name_atoms` has it. */
+static inline struct MalNameAtom mal_vm_name_atom_text(const MalString *string) {
+    const usize length = string->length;
+    struct MalNameAtom text = {.length = length};
+    memcpy(&text.first, string->inline_latin1_units, sizeof text.first);
+    if (length > sizeof text.first)
+        memcpy(&text.last, string->inline_latin1_units + length - sizeof text.last, sizeof text.last);
+    // What the cell has behind the text says nothing.
+    else if (length < sizeof text.first) text.first &= ((u64) 1 << (8 * length)) - 1;
+    return text;
+}
+
+static inline usize mal_vm_name_atom_row(const struct MalNameAtom *text) {
+    static_assert((MAL_NAME_ATOM_ROWS & (MAL_NAME_ATOM_ROWS - 1)) == 0);
+    const u64 mixed = (text->first ^ (text->last << 31 | text->last >> 33) ^ text->length) * 0x9e3779b97f4a7c15u;
+    return (usize) (mixed >> 32) & (MAL_NAME_ATOM_ROWS - 1);
+}
+
+/** The atom for a name that is none itself, or `string` for a query when there is none. */
+static MalString *mal_vm_resolve_name(MalVm *vm, MalString *string, bool atomize) {
+    MalString *atom = mal_vm_string_constant_atom(vm, string, atomize);
+    if (atom != nullptr) return atom;
+    if (!mal_string_is_short_cell(string))
+        return atomize ? mal_property_atomize_string(vm, string) : mal_property_query_string(vm, string);
+    struct MalNameAtom text = mal_vm_name_atom_text(string);
+    struct MalNameAtom *row = &vm->name_atoms[mal_vm_name_atom_row(&text)];
+    if (row->first == text.first && row->last == text.last && row->length == text.length && row->atom != nullptr)
+        return row->atom;
+    atom = atomize ? mal_property_atomize_string(vm, string) : mal_property_query_string(vm, string);
+    if (atom->property_atom) {
+        text.atom = atom;
+        *row = text;
+    }
+    return atom;
+}
+
 static __attribute__((noinline)) bool mal_vm_string_to_property_key_slow(
     MalVm *vm, MalValue value, MalKey *key_out, bool atomize
 ) {
@@ -337,12 +373,7 @@ static __attribute__((noinline)) bool mal_vm_string_to_property_key_slow(
         if (same_string && vm->key_atom_cache[slot].atom != nullptr) {
             atom = vm->key_atom_cache[slot].atom;
         } else if (atomize || !same_string || vm->key_atom_cache[slot].atom_count != vm->atoms.size) {
-            atom = mal_vm_string_constant_atom(vm, string, atomize);
-            if (atom == nullptr) {
-                atom = atomize
-                    ? mal_property_atomize_string(vm, string)
-                    : mal_property_query_string(vm, string);
-            }
+            atom = mal_vm_resolve_name(vm, string, atomize);
             // An interned atom is retained. A query without one is reusable only
             // until the atom store grows. Defining a new property still interns it.
             vm->key_atom_cache[slot].string = string;

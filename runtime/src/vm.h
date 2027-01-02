@@ -929,6 +929,7 @@ typedef struct MalDynamicCode {
 /** `shared-rows.ts` finds the rows of `key_atom_cache` by these too. */
 #define MAL_KEY_ATOM_ROWS 256
 #define MAL_KEY_ATOM_SHIFT 5
+#define MAL_NAME_ATOM_ROWS 128
 #define MAL_CONSTRUCTION_ROW_WORDS 16
 
 #define MAL_ZONE_SPANS 32
@@ -1435,6 +1436,17 @@ typedef struct MalVm {
         u32 heap_epoch;
         u32 atom_count;
     } key_atom_cache[MAL_KEY_ATOM_ROWS];
+    /**
+     * Atoms of recent names of up to 16 Latin-1 units by their text, for code that makes the
+     * same names again, such as `"$" + event`. `first` and `last` are the eight units at each
+     * end, or all of a shorter name and nothing. Atoms live as long as the VM.
+     */
+    struct MalNameAtom {
+        u64 first;
+        u64 last;
+        u64 length;
+        struct MalString *atom;
+    } name_atoms[MAL_NAME_ATOM_ROWS];
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so

@@ -397,4 +397,25 @@ for (let turn = 0; turn < 3; turn++)
 		expectValue(readAt(text, "1"), text.charAt(1), "a position as a name");
 	}
 
+// Names that the program makes again each time, and that share their ends with other ones.
+const names = new Set([""]);
+for (const unit of ["a", "\0", "\u00e9"])
+	for (let length = 1; length <= 18; length++) {
+		const text = unit.repeat(length);
+		for (const name of [text, text + "$", "$" + text, text + "$" + text]) names.add(name);
+	}
+const remade = (name) => name.slice(0, 2) + name.slice(2);
+const byName = {};
+for (let turn = 1; turn < 4; turn++) {
+	let at = 0;
+	for (const name of names) {
+		at++;
+		const before = turn === 1 ? undefined : at * (turn - 1);
+		expectValue(byName[remade(name)], before, "a name made again");
+		store(byName, remade(name), at * turn);
+		expectValue(byName[remade(name)], at * turn, "a name made again after a store");
+	}
+}
+expectValue(Object.keys(byName).join(), [...names].join(), "the names made");
+
 console.log("native-computed-stores PASS");

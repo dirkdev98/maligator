@@ -368,6 +368,7 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->array_join_frames = nullptr;
     memset(vm->private_append_cache, 0, sizeof(vm->private_append_cache));
     memset(vm->key_atom_cache, 0, sizeof(vm->key_atom_cache));
+    memset(vm->name_atoms, 0, sizeof(vm->name_atoms));
     vm->semantic_epochs = (MalSemanticEpochs) {
         .array_elements = MAL_SEMANTIC_EPOCH_INITIAL,
         .watched_objects = MAL_SEMANTIC_EPOCH_INITIAL,
