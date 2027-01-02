@@ -1,4 +1,7 @@
+import { lockedPathKind } from "../locked-write-policy.ts";
 import { singleArgumentMethods } from "../runtime-operations.ts";
+import { HirOp } from "./hir.ts";
+import type { BodyReader } from "./hir.ts";
 import { fixedName, fixedNames } from "./names.ts";
 
 const ARRAY_READERS: ReadonlyArray<string> = ["includes", "indexOf", "join"];
@@ -9,6 +12,34 @@ const STRING_REGEXP_METHODS: ReadonlyArray<string> = [
 	"search",
 	"split",
 ];
+
+/**
+ * The built-in whose prototype gives a method to the empty literal that ends at `end`, as
+ * `{}.toString` and `[].slice` are short for `Object.prototype.toString` and
+ * `Array.prototype.slice`. Only fixed primordials make the two the same.
+ */
+export function literalMethodOwner(
+	reader: BodyReader,
+	end: number,
+	name: string,
+): "Object" | "Array" | undefined {
+	const { pc } = reader;
+	reader.seek(end);
+	const owner =
+		reader.op === HirOp.EndObject
+			? "Object"
+			: reader.op === HirOp.EndArray
+				? "Array"
+				: undefined;
+	if (owner !== undefined) reader.seek(end - 1);
+	const isEmpty = Number(reader.op) === (owner === "Object" ? HirOp.Object : HirOp.Array);
+	reader.seek(pc);
+	return owner !== undefined &&
+		isEmpty &&
+		lockedPathKind(`${owner}.prototype.${name}`) === "function"
+		? owner
+		: undefined;
+}
 
 export function isArrayReader(name: string): boolean {
 	return ARRAY_READERS.includes(name);

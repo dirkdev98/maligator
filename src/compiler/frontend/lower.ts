@@ -78,6 +78,7 @@ import { ArrayLiteral } from "./expressions-array.ts";
 import { isMethod as isObjectMethod, ObjectLiteral } from "./expressions-object.ts";
 import { formalParameters } from "./expressions-parameters.ts";
 import type { FormalParameters } from "./expressions-parameters.ts";
+import { literalMethodOwner } from "./expressions-shape.ts";
 import { planSpreadCalls, SpreadArguments } from "./expressions-spread.ts";
 import type { SpreadCalls } from "./expressions-spread.ts";
 import { emitTemplateSite, TemplateLiteral } from "./expressions-template.ts";
@@ -1053,14 +1054,16 @@ class FunctionLowering {
 					break;
 				case HirOp.BindingName:
 					break;
-				case HirOp.GetNamed:
+				case HirOp.GetNamed: {
+					const name = reader.name(operand);
 					stack[height - 1] = builder.emit(
 						Op.GetNamed,
 						position,
-						stack[height - 1],
-						builder.propertyName(reader.name(operand)),
+						this.#literalPrototype(stack[height - 1]!, name, position),
+						builder.propertyName(name),
 					);
 					break;
+				}
 				case HirOp.PeekNamed: {
 					if (stack[height - 1] === UNREAD) {
 						stack[height++] = UNREAD;
@@ -3358,6 +3361,22 @@ class FunctionLowering {
 		}
 		(this.#joined ??= new Set()).add(text);
 		return text;
+	}
+
+	/** What to read a member from: of an empty literal its prototype, which calls know by its path. */
+	#literalPrototype(object: number, name: string, position: number): number {
+		const builder = this.#builder;
+		if (!this.#family.context.fixedBuiltins || object === UNREAD) return object;
+		const op = builder.operation(object);
+		if (op !== Op.Object && op !== Op.Array) return object;
+		const owner = literalMethodOwner(this.#reader, this.#reader.pc - 1, name);
+		if (owner === undefined) return object;
+		return builder.emit(
+			Op.GetNamed,
+			position,
+			builder.emit(Op.Global, position, builder.propertyName(owner), GlobalRead.strict),
+			builder.propertyName("prototype"),
+		);
 	}
 
 	#knownArgumentCount(isFixedGlobal: boolean): number {

@@ -1091,8 +1091,11 @@ export function* lowerModuleSteps(
 			kinds.set(item.name, Type.object);
 			continue;
 		}
-		const isBuiltin = (name: string) => !options.mutablePrimordials && !scope.has(name);
-		if (isLockedInitializer(reader, item.from, item.to, isBuiltin)) {
+		const isGlobal = (name: string) => !scope.has(name);
+		if (
+			!options.mutablePrimordials &&
+			isLockedInitializer(reader, item.from, item.to, isGlobal)
+		) {
 			locked.add(item.name);
 			continue;
 		}
@@ -1103,12 +1106,12 @@ export function* lowerModuleSteps(
 				item.from,
 				item.to,
 				kinds,
-				isBuiltin,
+				(name) => !options.mutablePrimordials && isGlobal(name),
 				(name) => scope.has(name),
 				input,
 			),
 		);
-		const view = initialView(reader, item.from, item.to, (name) => !scope.has(name));
+		const view = initialView(reader, item.from, item.to, isGlobal);
 		if (view >= 0) views.set(item.name, view);
 	}
 	// A `var` gets its cell where it is declared first, which can be in a block or a loop.

@@ -630,3 +630,45 @@ group = "handed on";
 	});
 	show("another receiver", () => Map.prototype.get.apply(new Set(["a"]), ["a"]));
 }
+
+group = "read from an empty literal";
+{
+	const owns = {}.hasOwnProperty;
+	const describe = {}.toString;
+	const slice = [].slice;
+	const shadowed = ((Object, Array) => {
+		const own = {}.hasOwnProperty;
+		const rest = [].slice;
+		return (object, name, list) => [own.call(object, name), rest.call(list, 1)];
+	})(Map, Set);
+	const noun = { item: 1, __proto__: { kind: 2 } };
+	show("own names", () => [owns.call(noun, "item"), owns.call(noun, "kind")]);
+	show("own names, in place", () => [
+		{}.hasOwnProperty.call(noun, "item"),
+		[].hasOwnProperty.call(noun, "kind"),
+	]);
+	show("the kind of a value", () =>
+		[[], noun, null, undefined, 1, show, /x/, new Map()].map((value) =>
+			describe.call(value),
+		),
+	);
+	show("array methods", () => [
+		slice.call([1, 2, 3], 1),
+		[].map.call("abc", (unit) => unit + unit),
+		[].concat.apply([1], [[2], 3]),
+	]);
+	show("where the globals have other names", () => shadowed(noun, "item", "abc"));
+	show("no receiver", () => owns.call(null, "item"));
+	show("what the prototype has besides methods", () => [
+		{}.constructor === Object,
+		[].constructor === Array,
+		{}.missing,
+		[].length,
+		{}.__proto__ === Object.prototype,
+	]);
+	show("a literal with something in it", () => [
+		{ toString: 1 }.toString,
+		[1].length,
+		[, ,].length,
+	]);
+}

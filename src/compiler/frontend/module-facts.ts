@@ -8,6 +8,7 @@ import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { ANY, Type } from "../value-types.ts";
 import { makesView, viewNamed } from "../views.ts";
+import { literalMethodOwner } from "./expressions-shape.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -481,18 +482,24 @@ export function initialView(
 }
 
 /**
- * Whether an initializer is just the path of a built-in function that the program can't
- * replace, from a global that `isBuiltin` finds.
+ * Whether an initializer just reads a built-in function that the program can't replace, by its
+ * path from a global that `isGlobal` finds or from an empty literal.
  */
 export function isLockedInitializer(
 	reader: BodyReader,
 	from: number,
 	to: number,
-	isBuiltin: (name: string) => boolean,
+	isGlobal: (name: string) => boolean,
 ): boolean {
-	if (from >= to || moduleOpAt(reader, from) !== HirOp.ReadBinding) return false;
+	if (from >= to) return false;
+	if (moduleOpAt(reader, from) !== HirOp.ReadBinding)
+		return (
+			to === from + 3 &&
+			moduleOpAt(reader, from + 2) === HirOp.GetNamed &&
+			literalMethodOwner(reader, from + 1, reader.name(reader.operand)) !== undefined
+		);
 	const global = reader.bindingName(reader.operand);
-	if (!isBuiltin(global)) return false;
+	if (!isGlobal(global)) return false;
 	let path = lockedMemberPath("globalThis", global);
 	for (let pc = from + 1; pc < to; pc++) {
 		if (moduleOpAt(reader, pc) !== HirOp.GetNamed) return false;
